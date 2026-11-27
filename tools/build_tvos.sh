@@ -116,8 +116,28 @@ if [[ ! -d "${APP_PATH}" ]]; then
 fi
 
 BIN_PATH="${APP_PATH}/RhythmHeavenWiiPort"
+SIGN_IDENTITY=""
+ENTITLEMENTS_PATH="${BUILD_DIR}/build/RhythmHeavenWiiPort.build/Release-${SDK}/RhythmHeavenWiiPort.app.xcent"
+if [[ -n "${TEAM_ID}" ]]; then
+  CERT_DIR="$(mktemp -d)"
+  if codesign -dv --extract-certificates="${CERT_DIR}/cert" "${APP_PATH}" >/dev/null 2>&1 && [[ -f "${CERT_DIR}/cert0" ]]; then
+    SIGN_IDENTITY="$(openssl x509 -inform DER -in "${CERT_DIR}/cert0" -noout -fingerprint -sha1 | awk -F= '{gsub(/:/, "", $2); print $2}')"
+  fi
+  rm -rf "${CERT_DIR}"
+  if [[ -z "${SIGN_IDENTITY}" ]]; then
+    SIGN_AUTHORITY="$(codesign -dvv "${APP_PATH}" 2>&1 | awk -F= '/^Authority=/ && !found {print $2; found=1}')"
+    if [[ -n "${SIGN_AUTHORITY}" ]]; then
+      SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -v auth="\"${SIGN_AUTHORITY}\"" 'index($0, auth) && !found {print $2; found=1}')"
+    fi
+    SIGN_IDENTITY="${SIGN_IDENTITY:-${SIGN_AUTHORITY}}"
+  fi
+fi
 echo "=== Stripping debug symbols (-S) on ${BIN_PATH} ==="
 xcrun strip -S "${BIN_PATH}"
+if [[ -n "${TEAM_ID}" && -n "${SIGN_IDENTITY}" && -f "${ENTITLEMENTS_PATH}" ]]; then
+  codesign --force --sign "${SIGN_IDENTITY}" --entitlements "${ENTITLEMENTS_PATH}" \
+    --timestamp=none --generate-entitlement-der --strip-disallowed-xattrs "${APP_PATH}"
+fi
 
 if [[ "${MODE}" == "device" ]]; then
   IPA_SUFFIX="unsigned"
@@ -146,6 +166,12 @@ if [[ "${MODE}" == "device" ]]; then
     cp -R "${BUNDLE_GAME_DATA}" "${STAGE_DIR}/Payload/RhythmHeavenWiiPort.app/GameData"
   else
     rm -rf "${STAGE_DIR}/Payload/RhythmHeavenWiiPort.app/GameData"
+  fi
+  if [[ -n "${TEAM_ID}" && -n "${SIGN_IDENTITY}" && -f "${ENTITLEMENTS_PATH}" ]]; then
+    echo "=== Re-signing tvOS IPA Payload (${SIGN_IDENTITY}) ==="
+    codesign --force --sign "${SIGN_IDENTITY}" --entitlements "${ENTITLEMENTS_PATH}" \
+      --timestamp=none --generate-entitlement-der --strip-disallowed-xattrs \
+      "${STAGE_DIR}/Payload/RhythmHeavenWiiPort.app"
   fi
   (cd "${STAGE_DIR}" && zip "${ZIP_LEVEL}" -qry "${IPA_PATH}" Payload)
   rm -rf "${STAGE_DIR}"
