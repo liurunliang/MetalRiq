@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <memory>
+#include <pthread.h>
 #include <thread>
 
 extern "C" const ModernGekkoModuleDesc* staticrecomp_get_module(void);
@@ -283,6 +284,7 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
   __weak RHFGameViewController* weakSelf = self;
   _runtimeThread = std::thread([rawRuntime, weakSelf]() {
     pthread_setname_np("RHF.HostLoop");
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
     const moderngekko::RuntimeRunResult res = rawRuntime->Run();
     if (res.error)
     {
