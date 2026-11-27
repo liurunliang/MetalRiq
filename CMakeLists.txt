@@ -8,6 +8,28 @@ set(CMAKE_OBJCXX_STANDARD 23)
 set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
 set(CMAKE_OBJCXX_EXTENSIONS OFF)
 
+# Guard against poisoned CMakeCache entries (e.g. after an interrupted compiler-id probe)
+# that otherwise leave CMAKE_<LANG>_FLAGS_RELEASE empty and cause Xcode to build at -O0.
+if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+  foreach(_rhf_lang IN ITEMS C CXX OBJC OBJCXX)
+    if(NOT CMAKE_${_rhf_lang}_FLAGS_RELEASE MATCHES "(^| )-O([0-3s]|fast|z)( |$)")
+      string(STRIP "-O3 -DNDEBUG ${CMAKE_${_rhf_lang}_FLAGS_RELEASE}" _rhf_rel_flags)
+      set(CMAKE_${_rhf_lang}_FLAGS_RELEASE "${_rhf_rel_flags}"
+          CACHE STRING "Flags used by the ${_rhf_lang} compiler during RELEASE builds." FORCE)
+    endif()
+    if(NOT CMAKE_${_rhf_lang}_FLAGS_RELWITHDEBINFO MATCHES "(^| )-O([0-3s]|fast|z)( |$)")
+      string(STRIP "-O2 -g -DNDEBUG ${CMAKE_${_rhf_lang}_FLAGS_RELWITHDEBINFO}" _rhf_rwdi_flags)
+      set(CMAKE_${_rhf_lang}_FLAGS_RELWITHDEBINFO "${_rhf_rwdi_flags}"
+          CACHE STRING "Flags used by the ${_rhf_lang} compiler during RELWITHDEBINFO builds." FORCE)
+    endif()
+    if(NOT CMAKE_${_rhf_lang}_FLAGS_MINSIZEREL MATCHES "(^| )-O([0-3s]|fast|z)( |$)")
+      string(STRIP "-Os -DNDEBUG ${CMAKE_${_rhf_lang}_FLAGS_MINSIZEREL}" _rhf_msr_flags)
+      set(CMAKE_${_rhf_lang}_FLAGS_MINSIZEREL "${_rhf_msr_flags}"
+          CACHE STRING "Flags used by the ${_rhf_lang} compiler during MINSIZEREL builds." FORCE)
+    endif()
+  endforeach()
+endif()
+
 # Force strict zero-JIT, single-binary static linking, system-only dylibs.
 set(MODERNGEKKO_NO_JIT ON CACHE BOOL "" FORCE)
 set(MODERNGEKKO_ENABLE_DYNAMIC_MODULES OFF CACHE BOOL "" FORCE)

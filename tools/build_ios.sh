@@ -60,15 +60,27 @@ mkdir -p "${BUILD_DIR}/DerivedData"
 
 if [[ ! -d "${BUILD_DIR}/RhythmHeavenWiiPort.xcodeproj" || "${RECONFIGURE}" -eq 1 ]]; then
   echo "=== Configuring iOS (${MODE} / ${SDK}) with DEVELOPER_DIR=${DEVELOPER_DIR} ==="
+  # Clear any partial/poisoned CMake cache before configuring so Release flags are never left empty.
+  rm -rf "${BUILD_DIR}/CMakeCache.txt" "${BUILD_DIR}/CMakeFiles"
   cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -G Xcode \
     -DCMAKE_SYSTEM_NAME=iOS \
     -DCMAKE_OSX_SYSROOT="${SDK}" \
     -DCMAKE_OSX_ARCHITECTURES=arm64 \
     -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
     -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+    -DCMAKE_C_FLAGS_RELEASE="-O3 -DNDEBUG" \
+    -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG" \
+    -DCMAKE_OBJC_FLAGS_RELEASE="-O3 -DNDEBUG" \
+    -DCMAKE_OBJCXX_FLAGS_RELEASE="-O3 -DNDEBUG" \
     -DRHF_IOS_BUNDLE_ID="${BUNDLE_ID}"
 elif [[ -f "${BUILD_DIR}/CMakeFiles/RhythmHeavenWiiPort.dir/Info.plist" ]]; then
   cp "${ROOT_DIR}/ios/Info.plist" "${BUILD_DIR}/CMakeFiles/RhythmHeavenWiiPort.dir/Info.plist"
+fi
+
+if ! grep -qE '^CMAKE_CXX_FLAGS_RELEASE:STRING=.*-O[123s]' "${BUILD_DIR}/CMakeCache.txt" || \
+   ! grep -qE '^CMAKE_C_FLAGS_RELEASE:STRING=.*-O[123s]' "${BUILD_DIR}/CMakeCache.txt"; then
+  echo "ERROR: ${BUILD_DIR}/CMakeCache.txt has unoptimized Release flags; rerun with --reconfigure or --clean" >&2
+  exit 1
 fi
 
 echo "=== Building RhythmHeavenWiiPort (${SDK}, Release, arm64) ==="
