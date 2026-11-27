@@ -123,6 +123,10 @@ extern "C" const ModernGekkoModuleDesc* staticrecomp_get_module(void);
 
   NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
   [nc addObserver:self
+         selector:@selector(applicationWillTerminate:)
+             name:UIApplicationWillTerminateNotification
+           object:nil];
+  [nc addObserver:self
          selector:@selector(handleAudioPauseNotification)
              name:RHFAudioSessionShouldPauseNotification
            object:nil];
@@ -294,6 +298,7 @@ extern "C" const ModernGekkoModuleDesc* staticrecomp_get_module(void);
 - (void)restartRuntime
 {
   [self stopRuntimeSynchronously];
+  _isPausedByLifecycle.store(false);
   [self startRuntimeIfNeeded];
 }
 
@@ -330,7 +335,7 @@ extern "C" const ModernGekkoModuleDesc* staticrecomp_get_module(void);
   }
 }
 
-- (void)handleWillTerminate
+- (void)applicationWillTerminate:(NSNotification*)notification
 {
   [self stopRuntimeSynchronously];
 }
@@ -349,6 +354,8 @@ extern "C" const ModernGekkoModuleDesc* staticrecomp_get_module(void);
 
 - (void)handleMenuTrigger
 {
+  if (self.presentedViewController != nil)
+    return;
   if (_settingsVisible.exchange(true))
     return;
 
@@ -439,6 +446,16 @@ extern "C" const ModernGekkoModuleDesc* staticrecomp_get_module(void);
 - (void)performSaveUnlock:(RHFUnlockMode)mode
 {
   NSString* userDir = [RHFTVSaveSync userDirectoryPath];
+  if (![RHFSaveUnlocker hasSaveFileInUserDir:userDir])
+  {
+    _settingsVisible.store(false);
+    self.controllerUserInteractionEnabled = NO;
+    if (_runtime && !_isPausedByLifecycle.load())
+      _runtime->Resume();
+    [self showToast:@"尚未检测到有效存档，请先进入游戏标题画面创建存档后再解锁"];
+    return;
+  }
+
   [self stopRuntimeSynchronously];
 
   NSError* err = nil;
@@ -447,6 +464,7 @@ extern "C" const ModernGekkoModuleDesc* staticrecomp_get_module(void);
     [RHFTVSaveSync backupSaveToUserDefaults];
 
   _settingsVisible.store(false);
+  _isPausedByLifecycle.store(false);
   self.controllerUserInteractionEnabled = NO;
   [self startRuntimeIfNeeded];
 
@@ -459,6 +477,16 @@ extern "C" const ModernGekkoModuleDesc* staticrecomp_get_module(void);
 - (void)performSaveRestore
 {
   NSString* userDir = [RHFTVSaveSync userDirectoryPath];
+  if (![RHFSaveUnlocker hasOriginalBackupInUserDir:userDir])
+  {
+    _settingsVisible.store(false);
+    self.controllerUserInteractionEnabled = NO;
+    if (_runtime && !_isPausedByLifecycle.load())
+      _runtime->Resume();
+    [self showToast:@"尚未找到解锁前的原始存档备份"];
+    return;
+  }
+
   [self stopRuntimeSynchronously];
 
   NSError* err = nil;
@@ -467,6 +495,7 @@ extern "C" const ModernGekkoModuleDesc* staticrecomp_get_module(void);
     [RHFTVSaveSync backupSaveToUserDefaults];
 
   _settingsVisible.store(false);
+  _isPausedByLifecycle.store(false);
   self.controllerUserInteractionEnabled = NO;
   [self startRuntimeIfNeeded];
 

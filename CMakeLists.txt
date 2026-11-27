@@ -191,6 +191,8 @@ elseif(RHF_TVOS)
     "${RHF_TVOS_DIR}/main.mm"
     "${RHF_TVOS_DIR}/RHFTVAppDelegate.h"
     "${RHF_TVOS_DIR}/RHFTVAppDelegate.mm"
+    "${RHF_TVOS_DIR}/RHFTVSceneDelegate.h"
+    "${RHF_TVOS_DIR}/RHFTVSceneDelegate.mm"
     "${RHF_TVOS_DIR}/RHFTVSaveSync.h"
     "${RHF_TVOS_DIR}/RHFTVSaveSync.mm"
     "${RHF_TVOS_DIR}/RHFTVGameViewController.h"

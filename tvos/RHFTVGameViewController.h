@@ -8,7 +8,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)handleWillResignActive;
 - (void)handleDidEnterBackground;
 - (void)handleDidBecomeActive;
-- (void)handleWillTerminate;
+- (void)stopRuntimeSynchronously;
 
 @end
 
