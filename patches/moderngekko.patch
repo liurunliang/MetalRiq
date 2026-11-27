@@ -1,0 +1,418 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1cbef59..6e65f85 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -20,6 +20,10 @@ option(MODERNGEKKO_ENABLE_DYNAMIC_MODULES
+ 
+ option(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME
+        "Build the RecompCore/Dolphin production chassis" ON)
++option(MODERNGEKKO_NO_JIT
++       "Disable all hardware JITs, CachedInterpreter, and executable memory" OFF)
++option(MODERNGEKKO_BUILD_DESKTOP_TOOLS
++       "Build desktop runner, launcher, port CLI, and module-info executables" ON)
+ option(MODERNGEKKO_ENABLE_DOLPHIN_TESTS
+        "Build the imported Dolphin unit-test targets" OFF)
+ option(MODERNGEKKO_ENABLE_DISC_TOOL
+@@ -90,8 +94,21 @@ if(MODERNGEKKO_FRONTEND_SDK)
+     endif()
+ endif()
+ 
++if(IOS OR CMAKE_SYSTEM_NAME STREQUAL "tvOS")
++    set(MODERNGEKKO_APPLE_MOBILE ON)
++else()
++    set(MODERNGEKKO_APPLE_MOBILE OFF)
++endif()
++
+ if(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME)
+-    set(MODERNGEKKO_ENABLE_IMGUI_LAUNCHER ON CACHE BOOL "" FORCE)
++    if(MODERNGEKKO_NO_JIT)
++        set(MODERNGEKKO_ENABLE_IMGUI_LAUNCHER OFF CACHE BOOL "" FORCE)
++        set(ENABLE_GENERIC ON CACHE BOOL "" FORCE)
++        set(ENABLE_VULKAN OFF CACHE BOOL "" FORCE)
++        set(USE_SYSTEM_LIBS "OFF" CACHE STRING "" FORCE)
++    else()
++        set(MODERNGEKKO_ENABLE_IMGUI_LAUNCHER ON CACHE BOOL "" FORCE)
++    endif()
+     set(ENABLE_QT OFF CACHE BOOL "" FORCE)
+     set(ENABLE_NOGUI OFF CACHE BOOL "" FORCE)
+     set(ENABLE_CLI_TOOL ${MODERNGEKKO_ENABLE_DISC_TOOL} CACHE BOOL "" FORCE)
+@@ -104,15 +121,24 @@ if(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME)
+     set(USE_UPNP OFF CACHE BOOL "" FORCE)
+     set(ENCODE_FRAMEDUMPS OFF CACHE BOOL "" FORCE)
+     set(ENABLE_LLVM OFF CACHE BOOL "" FORCE)
+-    # Cubeb is Dolphin's only audio backend on macOS
+-    if(APPLE OR WIN32)
++    # Cubeb is Dolphin's audio backend on macOS/Windows; iOS/tvOS use native CoreAudio RemoteIO.
++    if((APPLE AND NOT MODERNGEKKO_APPLE_MOBILE) OR WIN32)
+         set(ENABLE_CUBEB ON CACHE BOOL "" FORCE)
+     else()
+         set(ENABLE_CUBEB OFF CACHE BOOL "" FORCE)
+     endif()
++    if(MODERNGEKKO_APPLE_MOBILE)
++        set(ENABLE_ALSA OFF CACHE BOOL "" FORCE)
++        set(ENABLE_PULSEAUDIO OFF CACHE BOOL "" FORCE)
++        set(ENABLE_SDL OFF CACHE BOOL "" FORCE)
++    endif()
+     set(ENABLE_HWDB OFF CACHE BOOL "" FORCE)
+     set(ENABLE_EVDEV OFF CACHE BOOL "" FORCE)
+-    set(ENABLE_WAYLAND ON CACHE BOOL "" FORCE)
++    if(UNIX AND NOT APPLE AND NOT ANDROID)
++        set(ENABLE_WAYLAND ON CACHE BOOL "" FORCE)
++    else()
++        set(ENABLE_WAYLAND OFF CACHE BOOL "" FORCE)
++    endif()
+     set(ENABLE_EGL OFF CACHE BOOL "" FORCE)
+     set(USE_SYSTEM_SDL3 OFF CACHE BOOL "" FORCE)
+     # SDL bundles its own copy of the macOS hidapi backend
+@@ -129,6 +155,16 @@ if(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME)
+     target_link_libraries(core PRIVATE moderngekko_gxruntime_core)
+     target_include_directories(core PRIVATE
+         "${CMAKE_CURRENT_SOURCE_DIR}/vendor/dolphin/GXRuntime/include")
++    if(MODERNGEKKO_NO_JIT)
++        foreach(_mg_nojit_target common core videocommon)
++            if(TARGET ${_mg_nojit_target})
++                target_compile_definitions(${_mg_nojit_target} PRIVATE MODERNGEKKO_NO_JIT=1)
++            endif()
++        endforeach()
++    endif()
++    if(NOT MODERNGEKKO_ENABLE_DYNAMIC_MODULES)
++        target_compile_definitions(core PRIVATE MODERNGEKKO_NO_DYNAMIC_MODULES=1)
++    endif()
+     if(MODERNGEKKO_FRONTEND_SDK)
+         # These two imported targets historically rely on X11 headers living
+         # in the compiler's default /usr/include search path.
+@@ -238,6 +274,12 @@ target_include_directories(moderngekko_legacy PRIVATE
+     "${CMAKE_CURRENT_SOURCE_DIR}/vendor/dolphin_legacy")
+ 
+ target_link_libraries(moderngekko PUBLIC ModernGekko::ABI PRIVATE fmt::fmt)
++if(IOS OR CMAKE_SYSTEM_NAME STREQUAL "tvOS")
++    set(MODERNGEKKO_APPLE_MOBILE ON)
++else()
++    set(MODERNGEKKO_APPLE_MOBILE OFF)
++endif()
++
+ if(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME)
+     target_sources(moderngekko PRIVATE
+         src/runtime/dolphin_runtime.cpp
+@@ -255,7 +297,13 @@ if(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME)
+             vendor/dolphin/Source/Core/DolphinNoGUI/PlatformWin32.cpp)
+         target_link_libraries(moderngekko PRIVATE dwmapi)
+     endif()
+-    if(APPLE)
++    if(MODERNGEKKO_APPLE_MOBILE)
++        target_sources(moderngekko PRIVATE
++            vendor/dolphin/Source/Core/DolphinNoGUI/PlatformIOS.cpp)
++        target_link_libraries(moderngekko PRIVATE
++            "-framework Foundation" "-framework QuartzCore" "-framework UIKit")
++        target_compile_definitions(moderngekko PRIVATE MODERNGEKKO_HAVE_IOS=1)
++    elseif(APPLE)
+         # Dolphin's windowed backend for macOS
+         target_sources(moderngekko PRIVATE
+             vendor/dolphin/Source/Core/DolphinNoGUI/PlatformMacos.mm)
+@@ -273,7 +321,9 @@ if(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME)
+     else()
+         target_compile_definitions(moderngekko PRIVATE _ARCH_32=1)
+     endif()
+-    if(CMAKE_SYSTEM_PROCESSOR MATCHES "x64|x86_64|amd64|AMD64")
++    if(MODERNGEKKO_NO_JIT)
++        target_compile_definitions(moderngekko PRIVATE _M_GENERIC=1 MODERNGEKKO_NO_JIT=1)
++    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "x64|x86_64|amd64|AMD64")
+         target_compile_definitions(moderngekko PRIVATE _M_X86_64=1)
+     elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
+         target_compile_definitions(moderngekko PRIVATE _M_ARM_64=1)
+@@ -388,6 +438,12 @@ if(MODERNGEKKO_ENABLE_DYNAMIC_MODULES)
+     target_compile_definitions(moderngekko PRIVATE MODERNGEKKO_ENABLE_DYNAMIC_MODULES=1)
+ endif()
+ target_compile_features(moderngekko PUBLIC cxx_std_23)
++if(IOS OR CMAKE_SYSTEM_NAME STREQUAL "tvOS")
++    set(MODERNGEKKO_APPLE_MOBILE ON)
++else()
++    set(MODERNGEKKO_APPLE_MOBILE OFF)
++endif()
++
+ if(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME)
+     target_include_directories(moderngekko PRIVATE
+         "${CMAKE_CURRENT_SOURCE_DIR}/vendor/dolphin/Source/Core")
+@@ -396,6 +452,7 @@ else()
+         "${CMAKE_CURRENT_SOURCE_DIR}/vendor/dolphin_legacy")
+ endif()
+ 
++if(MODERNGEKKO_BUILD_DESKTOP_TOOLS)
+ add_executable(moderngekko-module-info
+     tools/module_info.cpp
+ )
+@@ -403,6 +460,12 @@ target_link_libraries(moderngekko-module-info
+     PRIVATE ModernGekko::Runtime
+ )
+ 
++if(IOS OR CMAKE_SYSTEM_NAME STREQUAL "tvOS")
++    set(MODERNGEKKO_APPLE_MOBILE ON)
++else()
++    set(MODERNGEKKO_APPLE_MOBILE OFF)
++endif()
++
+ if(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME)
+     if(TARGET SDL3-static)
+         set(_moderngekko_sdl_target SDL3-static)
+@@ -629,6 +692,7 @@ if(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME)
+         COMMENT "Refreshing dolrecomp beside moderngekko-port")
+     add_dependencies(moderngekko-port moderngekko-port-recompiler)
+ endif()
++endif()
+ 
+ if(WIN32)
+     set_target_properties(moderngekko PROPERTIES
+@@ -712,7 +776,13 @@ if(BUILD_TESTING)
+     add_test(NAME moderngekko.frontend_config_gamecube
+              COMMAND moderngekko_frontend_config_gamecube_test)
+ 
+-    if(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME)
++    if(IOS OR CMAKE_SYSTEM_NAME STREQUAL "tvOS")
++    set(MODERNGEKKO_APPLE_MOBILE ON)
++else()
++    set(MODERNGEKKO_APPLE_MOBILE OFF)
++endif()
++
++if(MODERNGEKKO_ENABLE_DOLPHIN_RUNTIME)
+         add_executable(moderngekko_automation_protocol_test
+             tests/automation_protocol_test.cpp
+             tools/automation_protocol.cpp)
+diff --git a/include/moderngekko/game.hpp b/include/moderngekko/game.hpp
+index aeafd0e..165ed62 100644
+--- a/include/moderngekko/game.hpp
++++ b/include/moderngekko/game.hpp
+@@ -35,7 +35,7 @@ struct GameInspectResult
+   explicit operator bool() const { return metadata.has_value(); }
+ };
+ 
+-GameInspectResult InspectGame(const std::filesystem::path& root);
++GameInspectResult InspectGame(const std::filesystem::path& root, bool hash_assets = false);
+ std::optional<std::string> HashFileSha256(const std::filesystem::path& path);
+ std::optional<std::string> HashDirectorySha256(const std::filesystem::path& root);
+ }  // namespace moderngekko
+diff --git a/include/moderngekko/runtime.hpp b/include/moderngekko/runtime.hpp
+index 0adc855..70dd0cb 100644
+--- a/include/moderngekko/runtime.hpp
++++ b/include/moderngekko/runtime.hpp
+@@ -57,6 +57,21 @@ enum class WindowSystem
+   X11,
+ };
+ 
++enum class WiiControl : int
++{
++  A = 0,
++  B,
++  One,
++  Two,
++  Plus,
++  Minus,
++  Home,
++  DPadUp,
++  DPadDown,
++  DPadLeft,
++  DPadRight,
++};
++
+ struct RuntimeConfig
+ {
+   std::filesystem::path game_root;
+@@ -70,7 +85,13 @@ struct RuntimeConfig
+   bool headless = false;
+   bool fullscreen = false;
+   bool allow_interpreter = false;
++  bool hash_assets = false;
+   bool show_fps_in_title = true;
++  // Optional pre-created native render surface (e.g., CAMetalLayer* on iOS).
++  void* native_render_surface = nullptr;
++  float native_render_scale = 1.0f;
++  // Register Dolphin's ciface::Touch Wii input overriders independently of automation.
++  bool enable_touch_input_overrider = false;
+   std::optional<std::string> window_title;
+   // Boot straight into a savestate instead of from the title screen.
+   std::optional<std::filesystem::path> load_state_path;
+@@ -132,6 +153,11 @@ public:
+   void RequestStop();
+   std::optional<RuntimeError> Pause();
+   std::optional<RuntimeError> Resume();
++  void WaitUntilPaused(int timeout_ms = 500);
++  void NotifySurfaceResized();
++  void SetWiiControlState(int port, WiiControl control, double value);
++  void ClearWiiControlState(int port, WiiControl control);
++  double GetCurrentFPS() const;
+ 
+   const RuntimeConfig& GetConfig() const;
+   const GameMetadata& GetGameMetadata() const;
+diff --git a/src/runtime/dolphin_runtime.cpp b/src/runtime/dolphin_runtime.cpp
+index f9b5405..16474d9 100644
+--- a/src/runtime/dolphin_runtime.cpp
++++ b/src/runtime/dolphin_runtime.cpp
+@@ -21,8 +21,10 @@
+ #include "DolphinNoGUI/Platform.h"
+ #include "InputCommon/ControllerInterface/Touch/InputOverrider.h"
+ #include "UICommon/UICommon.h"
++#include "VideoCommon/AbstractGfx.h"
+ #include "VideoCommon/FrameDumper.h"
+ #include "VideoCommon/PerformanceMetrics.h"
++#include "VideoCommon/Present.h"
+ #include "VideoCommon/VideoEvents.h"
+ #include "VideoCommon/VideoConfig.h"
+ #include "automation_protocol.hpp"
+@@ -102,7 +104,9 @@ PowerPC::CPUCore SelectCPUCore() {
+   }();
+   if (static_recomp)
+     return PowerPC::CPUCore::StaticRecomp;
+-#ifdef _M_ARM_64
++#if defined(MODERNGEKKO_NO_JIT) || defined(_M_GENERIC)
++  return PowerPC::CPUCore::Interpreter;
++#elif defined(_M_ARM_64)
+   return PowerPC::CPUCore::JITARM64;
+ #else
+   return PowerPC::CPUCore::JIT64;
+@@ -554,7 +558,7 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+         RuntimeError{RuntimeErrorCode::AlreadyActive,
+                      "only one ModernGekko runtime may be active per process"}};
+ 
+-  GameInspectResult inspected = InspectGame(config.game_root);
++  GameInspectResult inspected = InspectGame(config.game_root, config.hash_assets);
+   if (!inspected)
+     return {{}, RuntimeError{RuntimeErrorCode::InvalidGame, inspected.error}};
+ 
+@@ -620,6 +624,10 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+   else
+     impl->platform = Platform::CreateWin32Platform();
+ #endif
++#ifdef MODERNGEKKO_HAVE_IOS
++  else impl->platform = Platform::CreateIOSPlatform(
++      impl->config.native_render_surface, impl->config.native_render_scale);
++#endif
+ #ifdef MODERNGEKKO_HAVE_COCOA
+   else impl->platform = Platform::CreateMacOSPlatform();
+ #endif
+@@ -643,7 +651,8 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+   UICommon::InitControllers(wsi);
+   impl->controllers_initialized = true;
+   EnsureAutomationDirectories(impl->config.automation.directory);
+-  if (!impl->config.automation.directory.empty()) {
++  if (!impl->config.automation.directory.empty() ||
++      impl->config.enable_touch_input_overrider) {
+     for (int port = 0; port < 4; ++port)
+     {
+       ciface::Touch::RegisterGameCubeInputOverrider(port);
+@@ -677,7 +686,7 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+              !std::ranges::contains(audio_backends,
+                                     impl->config.audio.backend)) {
+     constexpr std::array preferred_backends = {
+-        BACKEND_CUBEB, BACKEND_PULSEAUDIO, BACKEND_ALSA};
++        BACKEND_COREAUDIO_IOS, BACKEND_CUBEB, BACKEND_PULSEAUDIO, BACKEND_ALSA};
+     const auto preferred =
+         std::ranges::find_if(preferred_backends, [&](const char *backend) {
+           return std::ranges::contains(audio_backends, backend);
+@@ -847,6 +856,77 @@ std::optional<RuntimeError> Runtime::Resume() {
+   return {};
+ }
+ 
++void Runtime::WaitUntilPaused(int timeout_ms) {
++  if (!m_impl || !m_impl->running)
++    return;
++  auto& system = Core::System::GetInstance();
++  const auto deadline =
++      std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(timeout_ms, 0));
++  while (std::chrono::steady_clock::now() < deadline) {
++    const Core::State state = Core::GetState(system);
++    if (state == Core::State::Paused || state == Core::State::Uninitialized)
++      break;
++    std::this_thread::sleep_for(std::chrono::milliseconds(5));
++  }
++  // Allow any in-flight Metal drawable commit on the GPU thread to drain before iOS backgrounds.
++  std::this_thread::sleep_for(std::chrono::milliseconds(25));
++}
++
++void Runtime::NotifySurfaceResized() {
++  if (!m_impl || !m_impl->running)
++    return;
++  if (g_presenter)
++    g_presenter->ResizeSurface();
++}
++
++namespace {
++ciface::Touch::ControlID ToTouchControlID(WiiControl control) {
++  switch (control) {
++  case WiiControl::A:
++    return ciface::Touch::WIIMOTE_A_BUTTON;
++  case WiiControl::B:
++    return ciface::Touch::WIIMOTE_B_BUTTON;
++  case WiiControl::One:
++    return ciface::Touch::WIIMOTE_ONE_BUTTON;
++  case WiiControl::Two:
++    return ciface::Touch::WIIMOTE_TWO_BUTTON;
++  case WiiControl::Plus:
++    return ciface::Touch::WIIMOTE_PLUS_BUTTON;
++  case WiiControl::Minus:
++    return ciface::Touch::WIIMOTE_MINUS_BUTTON;
++  case WiiControl::Home:
++    return ciface::Touch::WIIMOTE_HOME_BUTTON;
++  case WiiControl::DPadUp:
++    return ciface::Touch::WIIMOTE_DPAD_UP;
++  case WiiControl::DPadDown:
++    return ciface::Touch::WIIMOTE_DPAD_DOWN;
++  case WiiControl::DPadLeft:
++    return ciface::Touch::WIIMOTE_DPAD_LEFT;
++  case WiiControl::DPadRight:
++    return ciface::Touch::WIIMOTE_DPAD_RIGHT;
++  }
++  return ciface::Touch::WIIMOTE_A_BUTTON;
++}
++}  // namespace
++
++void Runtime::SetWiiControlState(int port, WiiControl control, double value) {
++  if (port < 0 || port >= 4)
++    return;
++  ciface::Touch::SetControlState(port, ToTouchControlID(control), value);
++}
++
++void Runtime::ClearWiiControlState(int port, WiiControl control) {
++  if (port < 0 || port >= 4)
++    return;
++  ciface::Touch::ClearControlState(port, ToTouchControlID(control));
++}
++
++double Runtime::GetCurrentFPS() const {
++  if (!m_impl || !m_impl->running)
++    return 0.0;
++  return Core::System::GetInstance().GetPerfMetrics().GetFPS();
++}
++
+ const RuntimeConfig &Runtime::GetConfig() const { return m_impl->config; }
+ const GameMetadata &Runtime::GetGameMetadata() const {
+   return m_impl->metadata;
+diff --git a/src/runtime/game.cpp b/src/runtime/game.cpp
+index 85860a5..a6b824e 100644
+--- a/src/runtime/game.cpp
++++ b/src/runtime/game.cpp
+@@ -69,7 +69,7 @@ std::optional<std::string> HashDirectorySha256(const std::filesystem::path& root
+   return Sha256(std::move(manifest));
+ }
+ 
+-GameInspectResult InspectGame(const std::filesystem::path& input_root)
++GameInspectResult InspectGame(const std::filesystem::path& input_root, bool hash_assets)
+ {
+   std::error_code ec;
+   const auto root = std::filesystem::weakly_canonical(input_root, ec);
+@@ -143,10 +143,13 @@ GameInspectResult InspectGame(const std::filesystem::path& input_root)
+       return {{}, "can't hash files/_Main.rel"};
+     metadata.rel_sha256 = *rel_hash;
+   }
+-  const auto assets_hash = HashDirectorySha256(root / "files");
+-  if (!assets_hash)
+-    return {{}, "can't hash the files directory"};
+-  metadata.assets_sha256 = *assets_hash;
++  if (hash_assets)
++  {
++    const auto assets_hash = HashDirectorySha256(root / "files");
++    if (!assets_hash)
++      return {{}, "can't hash the files directory"};
++    metadata.assets_sha256 = *assets_hash;
++  }
+   return {std::move(metadata), {}};
+ }
+ }  // namespace moderngekko

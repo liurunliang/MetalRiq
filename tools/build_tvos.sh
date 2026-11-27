@@ -1,0 +1,145 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+
+if [[ ! -d "${DEVELOPER_DIR}" ]]; then
+  echo "ERROR: Full Xcode developer directory not found at ${DEVELOPER_DIR}" >&2
+  exit 1
+fi
+
+MODE="device"
+TEAM_ID=""
+BUNDLE_ID="dev.rhythmheavenwiiport.tvos"
+BUNDLE_GAME_DATA="${ROOT_DIR}/extracted/SOMJ01"
+CLEAN=0
+RECONFIGURE=0
+JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --device) MODE="device"; shift ;;
+    --simulator) MODE="simulator"; shift ;;
+    --team) TEAM_ID="$2"; shift 2 ;;
+    --bundle-id) BUNDLE_ID="$2"; shift 2 ;;
+    --bundle-game-data)
+      if [[ $# -ge 2 && "$2" != --* ]]; then
+        BUNDLE_GAME_DATA="$2"; shift 2
+      else
+        BUNDLE_GAME_DATA="${ROOT_DIR}/extracted/SOMJ01"; shift
+      fi
+      ;;
+    --no-bundle-game-data) BUNDLE_GAME_DATA=""; shift ;;
+    --reconfigure) RECONFIGURE=1; shift ;;
+    --clean) CLEAN=1; shift ;;
+    -h|--help)
+      echo "usage: $0 [--device|--simulator] [--team <TEAM_ID>] [--bundle-id <id>] [--bundle-game-data [dir]|--no-bundle-game-data] [--reconfigure] [--clean]"
+      exit 0
+      ;;
+    *)
+      echo "unknown argument: $1" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ "${MODE}" == "device" ]]; then
+  SDK="appletvos"
+  BUILD_DIR="${ROOT_DIR}/build/tvos-device"
+  APP_PATH="${BUILD_DIR}/Release-appletvos/RhythmHeavenWiiPort.app"
+else
+  SDK="appletvsimulator"
+  BUILD_DIR="${ROOT_DIR}/build/tvos-simulator"
+  APP_PATH="${BUILD_DIR}/Release-appletvsimulator/RhythmHeavenWiiPort.app"
+fi
+
+if [[ "${CLEAN}" -eq 1 ]]; then
+  rm -rf "${BUILD_DIR}"
+fi
+mkdir -p "${BUILD_DIR}/DerivedData"
+
+if [[ ! -d "${BUILD_DIR}/RhythmHeavenWiiPort.xcodeproj" || "${RECONFIGURE}" -eq 1 ]]; then
+  echo "=== Configuring tvOS (${MODE} / ${SDK}) with DEVELOPER_DIR=${DEVELOPER_DIR} ==="
+  cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -G Xcode \
+    -DCMAKE_SYSTEM_NAME=tvOS \
+    -DCMAKE_OSX_SYSROOT="${SDK}" \
+    -DCMAKE_OSX_ARCHITECTURES=arm64 \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+    -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+    -DRHF_TVOS_BUNDLE_ID="${BUNDLE_ID}"
+elif [[ -f "${BUILD_DIR}/CMakeFiles/RhythmHeavenWiiPort.dir/Info.plist" ]]; then
+  cp "${ROOT_DIR}/tvos/Info.plist" "${BUILD_DIR}/CMakeFiles/RhythmHeavenWiiPort.dir/Info.plist"
+fi
+
+echo "=== Building RhythmHeavenWiiPort (${SDK}, Release, arm64) ==="
+XCODE_SIGN_ARGS=(
+  CODE_SIGNING_ALLOWED=NO
+  CODE_SIGNING_REQUIRED=NO
+  CODE_SIGN_IDENTITY=""
+  DEVELOPMENT_TEAM=""
+)
+if [[ -n "${TEAM_ID}" ]]; then
+  XCODE_SIGN_ARGS=(
+    CODE_SIGNING_ALLOWED=YES
+    CODE_SIGN_STYLE=Automatic
+    DEVELOPMENT_TEAM="${TEAM_ID}"
+  )
+fi
+
+xcodebuild \
+  -project "${BUILD_DIR}/RhythmHeavenWiiPort.xcodeproj" \
+  -scheme RhythmHeavenWiiPort \
+  -configuration Release \
+  -sdk "${SDK}" \
+  -arch arm64 \
+  -derivedDataPath "${BUILD_DIR}/DerivedData" \
+  -jobs "${JOBS}" \
+  "${XCODE_SIGN_ARGS[@]}" \
+  build
+
+if [[ ! -d "${APP_PATH}" ]]; then
+  echo "ERROR: expected app bundle not found at ${APP_PATH}" >&2
+  exit 1
+fi
+
+BIN_PATH="${APP_PATH}/RhythmHeavenWiiPort"
+echo "=== Stripping debug symbols (-S) on ${BIN_PATH} ==="
+xcrun strip -S "${BIN_PATH}"
+
+if [[ "${MODE}" == "device" ]]; then
+  IPA_SUFFIX="unsigned"
+  if [[ -n "${TEAM_ID}" ]]; then
+    IPA_SUFFIX="signed"
+  fi
+  if [[ -n "${BUNDLE_GAME_DATA}" ]]; then
+    if [[ ! -f "${BUNDLE_GAME_DATA}/sys/boot.bin" || ! -f "${BUNDLE_GAME_DATA}/sys/main.dol" || ! -d "${BUNDLE_GAME_DATA}/files" ]]; then
+      echo "ERROR: invalid extracted SOMJ01 directory: ${BUNDLE_GAME_DATA}" >&2
+      exit 1
+    fi
+    IPA_NAME="RhythmHeavenWiiPort-tvos-bundled-${IPA_SUFFIX}.ipa"
+    ZIP_LEVEL="-1"
+  else
+    IPA_NAME="RhythmHeavenWiiPort-tvos-${IPA_SUFFIX}.ipa"
+    ZIP_LEVEL="-6"
+  fi
+  IPA_PATH="${BUILD_DIR}/${IPA_NAME}"
+  STAGE_DIR="${BUILD_DIR}/ipa-stage"
+  rm -rf "${STAGE_DIR}" "${IPA_PATH}"
+  mkdir -p "${STAGE_DIR}/Payload"
+  cp -R "${APP_PATH}" "${STAGE_DIR}/Payload/RhythmHeavenWiiPort.app"
+  if [[ -n "${BUNDLE_GAME_DATA}" ]]; then
+    echo "=== Bundling personal game assets into tvOS IPA Payload (for personal sideload only) ==="
+    rm -rf "${STAGE_DIR}/Payload/RhythmHeavenWiiPort.app/GameData"
+    cp -R "${BUNDLE_GAME_DATA}" "${STAGE_DIR}/Payload/RhythmHeavenWiiPort.app/GameData"
+  else
+    rm -rf "${STAGE_DIR}/Payload/RhythmHeavenWiiPort.app/GameData"
+  fi
+  (cd "${STAGE_DIR}" && zip "${ZIP_LEVEL}" -qry "${IPA_PATH}" Payload)
+  rm -rf "${STAGE_DIR}"
+  echo "=== Packaged tvOS IPA: ${IPA_PATH} ($(ls -lh "${IPA_PATH}" | awk '{print $5}')) ==="
+fi
+
+echo "=== tvOS Build Complete ==="
+echo "App bundle : ${APP_PATH}"
+echo "Xcode proj : ${BUILD_DIR}/RhythmHeavenWiiPort.xcodeproj"

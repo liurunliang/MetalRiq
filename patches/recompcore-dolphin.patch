@@ -1,0 +1,1850 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9f837ec..ca75cc1 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -9,9 +9,17 @@ if (POLICY CMP0141)
+   cmake_policy(SET CMP0141 NEW) # MSVC debug information format flags are selected by an abstraction.
+ endif()
+ 
++if(IOS OR CMAKE_SYSTEM_NAME STREQUAL "tvOS")
++  set(DOLPHIN_APPLE_MOBILE ON)
++else()
++  set(DOLPHIN_APPLE_MOBILE OFF)
++endif()
++
+ # Minimum OS X version.
+ # This is inserted into the Info.plist as well.
+-set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0.0" CACHE STRING "")
++if(NOT DOLPHIN_APPLE_MOBILE)
++  set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0.0" CACHE STRING "")
++endif()
+ 
+ set(CMAKE_USER_MAKE_RULES_OVERRIDE "${CMAKE_CURRENT_SOURCE_DIR}/CMake/FlagsOverride.cmake")
+ 
+@@ -73,7 +81,7 @@ if(NOT WIN32 AND NOT APPLE AND NOT HAIKU)
+   option(ENABLE_WAYLAND "Enables Wayland Support" ON)
+ endif()
+ 
+-if(NOT ANDROID)
++if(NOT ANDROID AND NOT DOLPHIN_APPLE_MOBILE)
+   option(ENABLE_CLI_TOOL "Enable dolphin-tool, a CLI-based utility for functions such as managing disc images" ON)
+ endif()
+ 
+@@ -120,8 +128,8 @@ if(WIN32)
+   option(RC_CLIENT_SUPPORTS_RAINTEGRATION "Enables RetroAchievements developer tools" ON)
+ endif()
+ 
+-# Enable SDL by default on operating systems that aren't Android.
+-if(NOT ANDROID)
++# Enable SDL by default on operating systems that aren't Android or iOS/tvOS.
++if(NOT ANDROID AND NOT DOLPHIN_APPLE_MOBILE)
+   option(ENABLE_SDL "Enables SDL as a generic controller backend" ON)
+ else()
+   option(ENABLE_SDL "Enables SDL as a generic controller backend" OFF)
+@@ -130,12 +138,14 @@ endif()
+ if(APPLE)
+   enable_language(OBJC)
+   enable_language(OBJCXX)
+-  option(MACOS_USE_DEFAULT_SEARCH_PATH "Don't prioritize system library paths" OFF)
+-  option(POSTPROCESS_BUNDLE "Postprocess bundle for redistributability" OFF)
+-  # Enable adhoc code signing by default (otherwise makefile builds on ARM will not work)
+-  option(MACOS_CODE_SIGNING "Enable codesigning" ON)
+-  option(USE_BUNDLED_MOLTENVK "Build MoltenVK from Externals with Dolphin-specific patches" ON)
+-  set(MACOS_CODE_SIGNING_IDENTITY "-" CACHE STRING "The identity used for codesigning.")
++  if(NOT DOLPHIN_APPLE_MOBILE)
++    option(MACOS_USE_DEFAULT_SEARCH_PATH "Don't prioritize system library paths" OFF)
++    option(POSTPROCESS_BUNDLE "Postprocess bundle for redistributability" OFF)
++    # Enable adhoc code signing by default (otherwise makefile builds on ARM will not work)
++    option(MACOS_CODE_SIGNING "Enable codesigning" ON)
++    option(USE_BUNDLED_MOLTENVK "Build MoltenVK from Externals with Dolphin-specific patches" ON)
++    set(MACOS_CODE_SIGNING_IDENTITY "-" CACHE STRING "The identity used for codesigning.")
++  endif()
+ endif()
+ 
+ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+@@ -334,6 +344,23 @@ else()
+   endif()
+ endif()
+ 
++if(APPLE)
++  # Prevents Xcode from overriding the -fno-strict-aliasing flag
++  set(CMAKE_XCODE_ATTRIBUTE_GCC_STRICT_ALIASING NO)
++
++  # Set FMT_EXCEPTIONS = 0, for consistency with -fno-exceptions earlier.
++  # If we set only -fno-exceptions, fmt fails to compile when included from
++  # Objective-C++ because fmt tries to use throw because __EXCEPTIONS is defined.
++  add_definitions(-DFMT_EXCEPTIONS=0)
++
++  # Linker flags.
++  # Drop unreachable code and data.
++  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-dead_strip,-dead_strip_dylibs")
++
++  find_library(COREFOUNDATION_LIBRARY CoreFoundation)
++  find_library(FOUNDATION_LIBRARY Foundation)
++endif()
++
+ if(CMAKE_SYSTEM_NAME MATCHES "Darwin")
+   if(NOT MACOS_USE_DEFAULT_SEARCH_PATH)
+     # Hack up the path to prioritize the path to built-in OS libraries to
+@@ -347,31 +374,18 @@ if(CMAKE_SYSTEM_NAME MATCHES "Darwin")
+     list(APPEND CMAKE_PREFIX_PATH "/usr")
+   endif()
+ 
+-  # Prevents Xcode from overriding the -fno-strict-aliasing flag
+-  set(CMAKE_XCODE_ATTRIBUTE_GCC_STRICT_ALIASING NO)
+-
+   # Specify target CPUs.
+   if(_ARCH_64 AND _M_X86_64)
+     check_and_add_flag(HAVE_MSSSE3 -mssse3)
+     check_and_add_flag(HAVE_ARCH_CORE2 -march=core2)
+   endif()
+-  # Linker flags.
+-  # Drop unreachable code and data.
+-  set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,-dead_strip,-dead_strip_dylibs")
+-
+-  # Set FMT_EXCEPTIONS = 0, for consistency with -fno-exceptions earlier.
+-  # If we set only -fno-exceptions, fmt fails to compile when included from
+-  # Objective-C++ because fmt tries try to use throw because __EXCEPTIONS is defined.
+-  add_definitions(-DFMT_EXCEPTIONS=0)
+ 
+   find_library(APPKIT_LIBRARY AppKit)
+   find_library(APPSERV_LIBRARY ApplicationServices)
+   find_library(CARBON_LIBRARY Carbon)
+   find_library(COCOA_LIBRARY Cocoa)
+-  find_library(COREFOUNDATION_LIBRARY CoreFoundation)
+   find_library(CORESERV_LIBRARY CoreServices)
+   find_library(FORCEFEEDBACK_LIBRARY ForceFeedback)
+-  find_library(FOUNDATION_LIBRARY Foundation)
+   find_library(IOB_LIBRARY IOBluetooth)
+   find_library(IOK_LIBRARY IOKit)
+   find_library(OPENGL_LIBRARY OpenGL)
+@@ -661,8 +675,8 @@ if(ENABLE_VULKAN)
+   endif()
+ endif()
+ 
+-if(NOT (WIN32 AND _M_ARM_64))
+-  # OpenGL is available on all platforms except windows-arm64
++if(NOT (WIN32 AND _M_ARM_64) AND NOT DOLPHIN_APPLE_MOBILE)
++  # OpenGL is available on all platforms except windows-arm64 and iOS/tvOS
+   add_definitions(-DHAS_OPENGL)
+ endif()
+ 
+@@ -704,7 +718,7 @@ dolphin_find_optional_system_library_pkgconfig(SPNG spng spng::spng Externals/li
+ message(STATUS "Using static FreeSurround from Externals")
+ add_subdirectory(Externals/FreeSurround)
+ 
+-if (APPLE OR WIN32)
++if ((APPLE AND NOT DOLPHIN_APPLE_MOBILE) OR WIN32)
+   message(STATUS "Using ed25519 from Externals")
+   add_subdirectory(Externals/ed25519)
+   include_directories(Externals/ed25519)
+@@ -715,7 +729,7 @@ if(ENABLE_CUBEB)
+   add_definitions(-DHAVE_CUBEB)
+ endif()
+ 
+-if(NOT ANDROID)
++if(NOT ANDROID AND NOT DOLPHIN_APPLE_MOBILE)
+   dolphin_find_optional_system_library(LibUSB Externals/libusb)
+   add_definitions(-D__LIBUSB__)
+ endif()
+@@ -743,7 +757,7 @@ dolphin_find_optional_system_library(MBEDTLS Externals/mbedtls 2.28)
+ 
+ dolphin_find_optional_system_library(CURL Externals/curl)
+ 
+-if(NOT ANDROID)
++if(NOT ANDROID AND NOT DOLPHIN_APPLE_MOBILE)
+   dolphin_find_optional_system_library(HIDAPI Externals/hidapi)
+ endif()
+ 
+diff --git a/Source/CMakeLists.txt b/Source/CMakeLists.txt
+index 7871083..bd9d953 100644
+--- a/Source/CMakeLists.txt
++++ b/Source/CMakeLists.txt
+@@ -19,6 +19,9 @@ if (NOT MSVC)
+   set(CMAKE_CXX_STANDARD 23)
+   set(CMAKE_CXX_STANDARD_REQUIRED ON)
+   set(CMAKE_CXX_EXTENSIONS OFF)
++  set(CMAKE_OBJCXX_STANDARD 23)
++  set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
++  set(CMAKE_OBJCXX_EXTENSIONS OFF)
+ endif()
+ 
+ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+diff --git a/Source/Core/AudioCommon/AudioCommon.cpp b/Source/Core/AudioCommon/AudioCommon.cpp
+index 8ec653a..e65ddff 100644
+--- a/Source/Core/AudioCommon/AudioCommon.cpp
++++ b/Source/Core/AudioCommon/AudioCommon.cpp
+@@ -7,6 +7,7 @@
+ #include <fmt/format.h>
+ 
+ #include "AudioCommon/AlsaSoundStream.h"
++#include "AudioCommon/CoreAudioIOSStream.h"
+ #include "AudioCommon/CubebStream.h"
+ #include "AudioCommon/Mixer.h"
+ #include "AudioCommon/NullSoundStream.h"
+@@ -30,7 +31,9 @@ constexpr int AUDIO_VOLUME_MAX = 100;
+ 
+ static std::unique_ptr<SoundStream> CreateSoundStreamForBackend(std::string_view backend)
+ {
+-  if (backend == BACKEND_CUBEB && CubebStream::IsValid())
++  if (backend == BACKEND_COREAUDIO_IOS && CoreAudioIOSStream::IsValid())
++    return std::make_unique<CoreAudioIOSStream>();
++  else if (backend == BACKEND_CUBEB && CubebStream::IsValid())
+     return std::make_unique<CubebStream>();
+   else if (backend == BACKEND_OPENAL && OpenALStream::IsValid())
+     return std::make_unique<OpenALStream>();
+@@ -100,6 +103,9 @@ std::string GetDefaultSoundBackend()
+ {
+ #if defined(ANDROID)
+   return BACKEND_OPENSLES;
++#elif defined(HAVE_COREAUDIO_IOS)
++  if (CoreAudioIOSStream::IsValid())
++    return BACKEND_COREAUDIO_IOS;
+ #else
+   if (CubebStream::IsValid())
+     return BACKEND_CUBEB;
+@@ -123,6 +129,8 @@ std::vector<std::string> GetSoundBackends()
+   std::vector<std::string> backends;
+ 
+   backends.emplace_back(BACKEND_NULLSOUND);
++  if (CoreAudioIOSStream::IsValid())
++    backends.emplace_back(BACKEND_COREAUDIO_IOS);
+   if (CubebStream::IsValid())
+     backends.emplace_back(BACKEND_CUBEB);
+   if (AlsaSound::IsValid())
+@@ -164,7 +172,8 @@ bool SupportsVolumeChanges(std::string_view backend)
+   // FIXME: this one should ask the backend whether it supports it.
+   //       but getting the backend from string etc. is probably
+   //       too much just to enable/disable a stupid slider...
+-  return backend == BACKEND_CUBEB || backend == BACKEND_OPENAL || backend == BACKEND_WASAPI;
++  return backend == BACKEND_COREAUDIO_IOS || backend == BACKEND_CUBEB ||
++         backend == BACKEND_OPENAL || backend == BACKEND_WASAPI;
+ }
+ 
+ void UpdateSoundStream(Core::System& system)
+diff --git a/Source/Core/AudioCommon/CMakeLists.txt b/Source/Core/AudioCommon/CMakeLists.txt
+index 2564448..4f14904 100644
+--- a/Source/Core/AudioCommon/CMakeLists.txt
++++ b/Source/Core/AudioCommon/CMakeLists.txt
+@@ -1,6 +1,7 @@
+ add_library(audiocommon
+   AudioCommon.cpp
+   AudioCommon.h
++  CoreAudioIOSStream.h
+   CubebStream.h
+   Enums.h
+   Mixer.cpp
+@@ -23,6 +24,19 @@ if(ENABLE_CUBEB)
+   target_link_libraries(audiocommon PRIVATE cubeb)
+ endif()
+ 
++if(DOLPHIN_APPLE_MOBILE)
++  message(STATUS "iOS/tvOS detected, enabling native CoreAudio RemoteIO sound backend")
++  target_sources(audiocommon PRIVATE
++    CoreAudioIOSStream.cpp
++  )
++  target_compile_definitions(audiocommon PRIVATE HAVE_COREAUDIO_IOS=1)
++  target_link_libraries(audiocommon PRIVATE
++    "-framework AudioToolbox"
++    "-framework CoreAudio"
++    "-framework AVFoundation"
++  )
++endif()
++
+ if(ANDROID)
+   find_package(OpenSLES)
+   if(OPENSLES_FOUND)
+diff --git a/Source/Core/AudioCommon/CoreAudioIOSStream.cpp b/Source/Core/AudioCommon/CoreAudioIOSStream.cpp
+new file mode 100644
+index 0000000..83f6eac
+--- /dev/null
++++ b/Source/Core/AudioCommon/CoreAudioIOSStream.cpp
+@@ -0,0 +1,168 @@
++// Copyright 2026 RhythmHeavenWiiPort contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include "AudioCommon/CoreAudioIOSStream.h"
++
++#ifdef HAVE_COREAUDIO_IOS
++
++#include <algorithm>
++#include <cstring>
++
++#include "Common/Logging/Log.h"
++
++OSStatus CoreAudioIOSStream::RenderCallback(void* inRefCon,
++                                            AudioUnitRenderActionFlags* /*ioActionFlags*/,
++                                            const AudioTimeStamp* /*inTimeStamp*/,
++                                            UInt32 /*inBusNumber*/, UInt32 inNumberFrames,
++                                            AudioBufferList* ioData)
++{
++  if (!ioData || ioData->mNumberBuffers == 0 || !ioData->mBuffers[0].mData)
++    return noErr;
++
++  auto* const self = static_cast<CoreAudioIOSStream*>(inRefCon);
++  auto* const out = static_cast<short*>(ioData->mBuffers[0].mData);
++  const UInt32 byte_size = inNumberFrames * 2 * sizeof(short);
++  ioData->mBuffers[0].mDataByteSize = byte_size;
++
++  const float volume = self->m_volume.load(std::memory_order_relaxed);
++  if (volume <= 0.0f)
++  {
++    std::memset(out, 0, byte_size);
++    return noErr;
++  }
++
++  self->m_mixer->Mix(out, inNumberFrames);
++
++  if (volume < 0.999f)
++  {
++    const UInt32 total_samples = inNumberFrames * 2;
++    for (UInt32 i = 0; i < total_samples; ++i)
++      out[i] = static_cast<short>(static_cast<float>(out[i]) * volume);
++  }
++
++  return noErr;
++}
++
++bool CoreAudioIOSStream::Init()
++{
++  AudioComponentDescription desc{};
++  desc.componentType = kAudioUnitType_Output;
++  desc.componentSubType = kAudioUnitSubType_RemoteIO;
++  desc.componentManufacturer = kAudioUnitManufacturer_Apple;
++  desc.componentFlags = 0;
++  desc.componentFlagsMask = 0;
++
++  AudioComponent component = AudioComponentFindNext(nullptr, &desc);
++  if (!component)
++  {
++    ERROR_LOG_FMT(AUDIO, "CoreAudioIOS: failed to find RemoteIO AudioComponent");
++    return false;
++  }
++
++  OSStatus status = AudioComponentInstanceNew(component, &m_audio_unit);
++  if (status != noErr || !m_audio_unit)
++  {
++    ERROR_LOG_FMT(AUDIO, "CoreAudioIOS: AudioComponentInstanceNew failed ({})", status);
++    m_audio_unit = nullptr;
++    return false;
++  }
++
++  UInt32 enable_output = 1;
++  status = AudioUnitSetProperty(m_audio_unit, kAudioOutputUnitProperty_EnableIO,
++                                kAudioUnitScope_Output, 0, &enable_output, sizeof(enable_output));
++  if (status != noErr)
++  {
++    ERROR_LOG_FMT(AUDIO, "CoreAudioIOS: EnableIO(Output) failed ({})", status);
++    AudioComponentInstanceDispose(m_audio_unit);
++    m_audio_unit = nullptr;
++    return false;
++  }
++
++  AudioStreamBasicDescription format{};
++  format.mSampleRate = static_cast<Float64>(m_mixer->GetSampleRate());
++  format.mFormatID = kAudioFormatLinearPCM;
++  format.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked;
++  format.mFramesPerPacket = 1;
++  format.mChannelsPerFrame = 2;
++  format.mBitsPerChannel = 16;
++  format.mBytesPerFrame = 4;
++  format.mBytesPerPacket = 4;
++
++  status = AudioUnitSetProperty(m_audio_unit, kAudioUnitProperty_StreamFormat,
++                                kAudioUnitScope_Input, 0, &format, sizeof(format));
++  if (status != noErr)
++  {
++    ERROR_LOG_FMT(AUDIO, "CoreAudioIOS: SetProperty(StreamFormat) failed ({})", status);
++    AudioComponentInstanceDispose(m_audio_unit);
++    m_audio_unit = nullptr;
++    return false;
++  }
++
++  AURenderCallbackStruct callback{};
++  callback.inputProc = &CoreAudioIOSStream::RenderCallback;
++  callback.inputProcRefCon = this;
++
++  status = AudioUnitSetProperty(m_audio_unit, kAudioUnitProperty_SetRenderCallback,
++                                kAudioUnitScope_Input, 0, &callback, sizeof(callback));
++  if (status != noErr)
++  {
++    ERROR_LOG_FMT(AUDIO, "CoreAudioIOS: SetRenderCallback failed ({})", status);
++    AudioComponentInstanceDispose(m_audio_unit);
++    m_audio_unit = nullptr;
++    return false;
++  }
++
++  status = AudioUnitInitialize(m_audio_unit);
++  if (status != noErr)
++  {
++    ERROR_LOG_FMT(AUDIO, "CoreAudioIOS: AudioUnitInitialize failed ({})", status);
++    AudioComponentInstanceDispose(m_audio_unit);
++    m_audio_unit = nullptr;
++    return false;
++  }
++
++  INFO_LOG_FMT(AUDIO, "CoreAudioIOS: initialized RemoteIO AudioUnit at {} Hz stereo S16",
++               m_mixer->GetSampleRate());
++  return true;
++}
++
++bool CoreAudioIOSStream::SetRunning(bool running)
++{
++  if (!m_audio_unit)
++    return false;
++  if (m_running == running)
++    return true;
++
++  const OSStatus status =
++      running ? AudioOutputUnitStart(m_audio_unit) : AudioOutputUnitStop(m_audio_unit);
++  if (status != noErr)
++  {
++    ERROR_LOG_FMT(AUDIO, "CoreAudioIOS: {} failed ({})",
++                  running ? "AudioOutputUnitStart" : "AudioOutputUnitStop", status);
++    return false;
++  }
++  m_running = running;
++  return true;
++}
++
++void CoreAudioIOSStream::SetVolume(int volume)
++{
++  const float clamped = std::clamp(static_cast<float>(volume) / 100.0f, 0.0f, 1.0f);
++  m_volume.store(clamped, std::memory_order_relaxed);
++}
++
++CoreAudioIOSStream::~CoreAudioIOSStream()
++{
++  if (!m_audio_unit)
++    return;
++  if (m_running)
++  {
++    AudioOutputUnitStop(m_audio_unit);
++    m_running = false;
++  }
++  AudioUnitUninitialize(m_audio_unit);
++  AudioComponentInstanceDispose(m_audio_unit);
++  m_audio_unit = nullptr;
++}
++
++#endif
+diff --git a/Source/Core/AudioCommon/CoreAudioIOSStream.h b/Source/Core/AudioCommon/CoreAudioIOSStream.h
+new file mode 100644
+index 0000000..81bb37f
+--- /dev/null
++++ b/Source/Core/AudioCommon/CoreAudioIOSStream.h
+@@ -0,0 +1,37 @@
++// Copyright 2026 RhythmHeavenWiiPort contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#pragma once
++
++#include <atomic>
++
++#include "AudioCommon/SoundStream.h"
++
++#ifdef HAVE_COREAUDIO_IOS
++#include <AudioToolbox/AudioToolbox.h>
++#endif
++
++class CoreAudioIOSStream final : public SoundStream
++{
++#ifdef HAVE_COREAUDIO_IOS
++public:
++  CoreAudioIOSStream() = default;
++  CoreAudioIOSStream(const CoreAudioIOSStream&) = delete;
++  CoreAudioIOSStream& operator=(const CoreAudioIOSStream&) = delete;
++  ~CoreAudioIOSStream() override;
++
++  bool Init() override;
++  bool SetRunning(bool running) override;
++  void SetVolume(int volume) override;
++  static bool IsValid() { return true; }
++
++private:
++  static OSStatus RenderCallback(void* inRefCon, AudioUnitRenderActionFlags* ioActionFlags,
++                                 const AudioTimeStamp* inTimeStamp, UInt32 inBusNumber,
++                                 UInt32 inNumberFrames, AudioBufferList* ioData);
++
++  AudioComponentInstance m_audio_unit = nullptr;
++  std::atomic<float> m_volume{1.0f};
++  bool m_running = false;
++#endif
++};
+diff --git a/Source/Core/CMakeLists.txt b/Source/Core/CMakeLists.txt
+index b1c5a3a..1e55c76 100644
+--- a/Source/Core/CMakeLists.txt
++++ b/Source/Core/CMakeLists.txt
+@@ -19,11 +19,11 @@ if(ENABLE_QT)
+   add_subdirectory(DolphinQt)
+ endif()
+ 
+-if (APPLE OR WIN32)
++if ((APPLE AND NOT DOLPHIN_APPLE_MOBILE) OR WIN32)
+   add_subdirectory(UpdaterCommon)
+ endif()
+ 
+-if (APPLE AND ENABLE_AUTOUPDATE)
++if (APPLE AND NOT DOLPHIN_APPLE_MOBILE AND ENABLE_AUTOUPDATE)
+   add_subdirectory(MacUpdater)
+ endif()
+ 
+diff --git a/Source/Core/Common/CMakeLists.txt b/Source/Core/Common/CMakeLists.txt
+index 807dca3..2b0c89b 100644
+--- a/Source/Core/Common/CMakeLists.txt
++++ b/Source/Core/Common/CMakeLists.txt
+@@ -204,7 +204,13 @@ if ((DEFINED CMAKE_ANDROID_ARCH_ABI AND CMAKE_ANDROID_ARCH_ABI MATCHES "x86|x86_
+   target_link_libraries(common PRIVATE bdisasm)
+ endif()
+ 
+-if (APPLE)
++if (DOLPHIN_APPLE_MOBILE)
++  target_link_libraries(common
++  PRIVATE
++    ${COREFOUNDATION_LIBRARY}
++    ${FOUNDATION_LIBRARY}
++  )
++elseif (APPLE)
+   target_link_libraries(common
+   PRIVATE
+     ${APPKIT_LIBRARY}
+@@ -327,7 +333,7 @@ if(WIN32)
+   if(MSVC)
+     target_sources(common PRIVATE CompatPatches.cpp)
+   endif()
+-elseif(APPLE)
++elseif(APPLE AND NOT DOLPHIN_APPLE_MOBILE)
+   target_sources(common PRIVATE
+     GL/GLInterface/AGL.h
+     GL/GLInterface/AGL.mm
+@@ -380,7 +386,7 @@ if(ENABLE_LLVM)
+   endif()
+ endif()
+ 
+-if(UNIX)
++if(UNIX AND NOT DOLPHIN_APPLE_MOBILE)
+   # Posix networking code needs to be fixed for Windows
+   add_executable(traversal_server TraversalServer.cpp)
+   target_link_libraries(traversal_server PRIVATE common fmt::fmt)
+diff --git a/Source/Core/Common/FileUtil.cpp b/Source/Core/Common/FileUtil.cpp
+index 6d2853b..18e444b 100644
+--- a/Source/Core/Common/FileUtil.cpp
++++ b/Source/Core/Common/FileUtil.cpp
+@@ -22,8 +22,11 @@
+ #include "Common/Assert.h"
+ #endif
+ #ifdef __APPLE__
++#include <TargetConditionals.h>
++#if TARGET_OS_OSX
+ #include "Common/DynamicLibrary.h"
+ #endif
++#endif
+ #include "Common/IOFile.h"
+ #include "Common/Logging/Log.h"
+ #include "Common/StringUtil.h"
+@@ -69,7 +72,7 @@ static std::string s_android_driver_directory;
+ static std::string s_android_lib_directory;
+ #endif
+ 
+-#ifdef __APPLE__
++#if defined(__APPLE__) && TARGET_OS_OSX
+ static Common::DynamicLibrary s_security_framework;
+ 
+ using DolSecTranslocateIsTranslocatedURL = Boolean (*)(CFURLRef path, bool* isTranslocated,
+@@ -677,6 +680,7 @@ std::string GetBundleDirectory()
+ {
+   CFURLRef bundle_ref = CFBundleCopyBundleURL(CFBundleGetMainBundle());
+ 
++#if TARGET_OS_OSX
+   // Starting in macOS Sierra, apps downloaded from the Internet may be
+   // "translocated" to a read-only DMG and executed from there. This is
+   // done to prevent a scenario where an attacker can replace a trusted
+@@ -700,14 +704,16 @@ std::string GetBundleDirectory()
+   }
+ 
+   bool is_translocated = false;
+-  s_is_translocated_url(bundle_ref, &is_translocated, nullptr);
++  if (s_is_translocated_url)
++    s_is_translocated_url(bundle_ref, &is_translocated, nullptr);
+ 
+-  if (is_translocated)
++  if (is_translocated && s_create_orig_path)
+   {
+     CFURLRef untranslocated_ref = s_create_orig_path(bundle_ref, nullptr);
+     CFRelease(bundle_ref);
+     bundle_ref = untranslocated_ref;
+   }
++#endif
+ 
+   char app_bundle_path[MAXPATHLEN];
+   CFStringRef bundle_path = CFURLCopyFileSystemPath(bundle_ref, kCFURLPOSIXPathStyle);
+@@ -760,7 +766,7 @@ std::string GetExeDirectory()
+ 
+ static std::string CreateSysDirectoryPath()
+ {
+-#if defined(_WIN32) || defined(LINUX_LOCAL_DEV)
++#if defined(_WIN32) || defined(LINUX_LOCAL_DEV) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+ #define SYSDATA_DIR "Sys"
+ #elif defined __APPLE__
+ #define SYSDATA_DIR "Contents/Resources/Sys"
+@@ -772,7 +778,12 @@ static std::string CreateSysDirectoryPath()
+ #endif
+ #endif
+ 
+-#if defined(__APPLE__)
++#if defined(__APPLE__) && TARGET_OS_OSX
++  const std::string bundle_dir = GetBundleDirectory();
++  const std::string resources_sys = bundle_dir + DIR_SEP "Contents/Resources/Sys" DIR_SEP;
++  const std::string sys_directory =
++      Exists(resources_sys) ? resources_sys : (bundle_dir + DIR_SEP SYSDATA_DIR DIR_SEP);
++#elif defined(__APPLE__)
+   const std::string sys_directory = GetBundleDirectory() + DIR_SEP SYSDATA_DIR DIR_SEP;
+ #elif defined(_WIN32) || defined(LINUX_LOCAL_DEV)
+   const std::string sys_directory = GetExeDirectory() + DIR_SEP SYSDATA_DIR DIR_SEP;
+diff --git a/Source/Core/Common/FilesystemWatcher.cpp b/Source/Core/Common/FilesystemWatcher.cpp
+index 9497023..48f46a5 100644
+--- a/Source/Core/Common/FilesystemWatcher.cpp
++++ b/Source/Core/Common/FilesystemWatcher.cpp
+@@ -3,6 +3,24 @@
+ 
+ #include "Common/FilesystemWatcher.h"
+ 
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++
++namespace Common
++{
++FilesystemWatcher::FilesystemWatcher() = default;
++FilesystemWatcher::~FilesystemWatcher() = default;
++void FilesystemWatcher::Watch(const std::string& path)
++{
++  (void)path;
++}
++void FilesystemWatcher::Unwatch(const std::string& path)
++{
++  (void)path;
++}
++}  // namespace Common
++
++#else
++
+ #include <wtr/watcher.hpp>
+ 
+ #include "Common/Logging/Log.h"
+@@ -65,3 +83,5 @@ void FilesystemWatcher::Unwatch(const std::string& path)
+   m_watched_paths.erase(path);
+ }
+ }  // namespace Common
++
++#endif
+diff --git a/Source/Core/Common/FilesystemWatcher.h b/Source/Core/Common/FilesystemWatcher.h
+index ad1c822..06dabf1 100644
+--- a/Source/Core/Common/FilesystemWatcher.h
++++ b/Source/Core/Common/FilesystemWatcher.h
+@@ -8,6 +8,11 @@
+ #include <string>
+ #include <string_view>
+ 
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
++
++#if !defined(__APPLE__) || !TARGET_OS_IPHONE
+ namespace wtr
+ {
+ inline namespace watcher
+@@ -15,6 +20,7 @@ inline namespace watcher
+ class watch;
+ }
+ }  // namespace wtr
++#endif
+ 
+ namespace Common
+ {
+@@ -42,6 +48,8 @@ private:
+   // A file or folder was deleted in one of the watched paths
+   virtual void PathDeleted(std::string_view path) {}
+ 
++#if !defined(__APPLE__) || !TARGET_OS_IPHONE
+   std::map<std::string, std::unique_ptr<wtr::watch>> m_watched_paths;
++#endif
+ };
+ }  // namespace Common
+diff --git a/Source/Core/Common/GL/GLContext.cpp b/Source/Core/Common/GL/GLContext.cpp
+index eef6896..383da11 100644
+--- a/Source/Core/Common/GL/GLContext.cpp
++++ b/Source/Core/Common/GL/GLContext.cpp
+@@ -6,8 +6,11 @@
+ #include "Common/GL/GLContext.h"
+ 
+ #if defined(__APPLE__)
++#include <TargetConditionals.h>
++#if TARGET_OS_OSX
+ #include "Common/GL/GLInterface/AGL.h"
+ #endif
++#endif
+ #if defined(_WIN32)
+ #include "Common/GL/GLInterface/WGL.h"
+ #endif
+@@ -79,7 +82,7 @@ std::unique_ptr<GLContext> GLContext::Create(const WindowSystemInfo& wsi, bool s
+                                              bool prefer_gles)
+ {
+   std::unique_ptr<GLContext> context;
+-#if defined(__APPLE__)
++#if defined(__APPLE__) && TARGET_OS_OSX
+   if (wsi.type == WindowSystemType::MacOS || wsi.type == WindowSystemType::Headless)
+     context = std::make_unique<GLContextAGL>();
+ #endif
+diff --git a/Source/Core/Common/MemoryUtil.cpp b/Source/Core/Common/MemoryUtil.cpp
+index 0d66890..8eee6c1 100644
+--- a/Source/Core/Common/MemoryUtil.cpp
++++ b/Source/Core/Common/MemoryUtil.cpp
+@@ -16,7 +16,7 @@
+ #else
+ #include <stdio.h>
+ #include <sys/mman.h>
+-#if defined(_M_ARM_64) && defined(__APPLE__)
++#if defined(_M_ARM_64) && defined(__APPLE__) && !defined(MODERNGEKKO_NO_JIT)
+ #include <pthread.h>
+ #endif
+ #if defined __APPLE__ || defined __FreeBSD__ || defined __OpenBSD__ || defined __NetBSD__
+@@ -35,7 +35,11 @@ namespace Common
+ 
+ void* AllocateExecutableMemory(size_t size)
+ {
+-#if defined(_WIN32)
++#if defined(MODERNGEKKO_NO_JIT)
++  (void)size;
++  ERROR_LOG_FMT(COMMON, "AllocateExecutableMemory disabled in MODERNGEKKO_NO_JIT build");
++  return nullptr;
++#elif defined(_WIN32)
+   void* ptr = VirtualAlloc(nullptr, size, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+ #else
+   int map_flags = MAP_ANON | MAP_PRIVATE;
+@@ -47,10 +51,12 @@ void* AllocateExecutableMemory(size_t size)
+     ptr = nullptr;
+ #endif
+ 
++#if !defined(MODERNGEKKO_NO_JIT)
+   if (ptr == nullptr)
+     PanicAlertFmt("Failed to allocate executable memory");
+ 
+   return ptr;
++#endif
+ }
+ // This function is used to provide a counter for the JITPageWrite*Execute*
+ // functions to enable nesting. The static variable is wrapped in a a function
+@@ -93,7 +99,7 @@ static int& JITPageWriteNestCounter()
+ // Allows a thread to write to executable memory, but not execute the data.
+ void JITPageWriteEnableExecuteDisable()
+ {
+-#if defined(_M_ARM_64) && defined(__APPLE__)
++#if defined(_M_ARM_64) && defined(__APPLE__) && !defined(MODERNGEKKO_NO_JIT)
+   if (JITPageWriteNestCounter() == 0)
+   {
+     pthread_jit_write_protect_np(0);
+@@ -112,7 +118,7 @@ void JITPageWriteDisableExecuteEnable()
+   if (JITPageWriteNestCounter() < 0)
+     PanicAlertFmt("JITPageWriteNestCounter() underflowed");
+ 
+-#if defined(_M_ARM_64) && defined(__APPLE__)
++#if defined(_M_ARM_64) && defined(__APPLE__) && !defined(MODERNGEKKO_NO_JIT)
+   if (JITPageWriteNestCounter() == 0)
+   {
+     pthread_jit_write_protect_np(1);
+@@ -207,7 +213,24 @@ bool ReadProtectMemory(void* ptr, size_t size)
+ 
+ bool WriteProtectMemory(void* ptr, size_t size, bool allowExecute)
+ {
++#if defined(MODERNGEKKO_NO_JIT)
++  (void)allowExecute;
+ #ifdef _WIN32
++  DWORD oldValue;
++  if (!VirtualProtect(ptr, size, PAGE_READONLY, &oldValue))
++  {
++    PanicAlertFmt("WriteProtectMemory failed!\nVirtualProtect: {}", GetLastErrorString());
++    return false;
++  }
++#else
++  if (mprotect(ptr, size, PROT_READ) != 0)
++  {
++    PanicAlertFmt("WriteProtectMemory failed!\nmprotect: {}", LastStrerrorString());
++    return false;
++  }
++#endif
++  return true;
++#elif defined(_WIN32)
+   DWORD oldValue;
+   if (!VirtualProtect(ptr, size, allowExecute ? PAGE_EXECUTE_READ : PAGE_READONLY, &oldValue))
+   {
+@@ -229,7 +252,24 @@ bool WriteProtectMemory(void* ptr, size_t size, bool allowExecute)
+ 
+ bool UnWriteProtectMemory(void* ptr, size_t size, bool allowExecute)
+ {
++#if defined(MODERNGEKKO_NO_JIT)
++  (void)allowExecute;
+ #ifdef _WIN32
++  DWORD oldValue;
++  if (!VirtualProtect(ptr, size, PAGE_READWRITE, &oldValue))
++  {
++    PanicAlertFmt("UnWriteProtectMemory failed!\nVirtualProtect: {}", GetLastErrorString());
++    return false;
++  }
++#else
++  if (mprotect(ptr, size, PROT_WRITE | PROT_READ) != 0)
++  {
++    PanicAlertFmt("UnWriteProtectMemory failed!\nmprotect: {}", LastStrerrorString());
++    return false;
++  }
++#endif
++  return true;
++#elif defined(_WIN32)
+   DWORD oldValue;
+   if (!VirtualProtect(ptr, size, allowExecute ? PAGE_EXECUTE_READWRITE : PAGE_READWRITE, &oldValue))
+   {
+diff --git a/Source/Core/Common/Semaphore.h b/Source/Core/Common/Semaphore.h
+index 1885e36..cadefee 100644
+--- a/Source/Core/Common/Semaphore.h
++++ b/Source/Core/Common/Semaphore.h
+@@ -41,7 +41,12 @@ public:
+     for (int i = 0; i < initial_count; i++)
+       dispatch_semaphore_signal(m_handle);
+   }
+-  ~Semaphore() { dispatch_release(m_handle); }
++  ~Semaphore()
++  {
++#if !OS_OBJECT_USE_OBJC
++    dispatch_release(m_handle);
++#endif
++  }
+   void Wait() { dispatch_semaphore_wait(m_handle, DISPATCH_TIME_FOREVER); }
+   void Post() { dispatch_semaphore_signal(m_handle); }
+ 
+diff --git a/Source/Core/Common/WindowSystemInfo.h b/Source/Core/Common/WindowSystemInfo.h
+index 9d15477..1fd3127 100644
+--- a/Source/Core/Common/WindowSystemInfo.h
++++ b/Source/Core/Common/WindowSystemInfo.h
+@@ -8,6 +8,7 @@ enum class WindowSystemType
+   Headless,
+   Windows,
+   MacOS,
++  iOS,
+   Android,
+   X11,
+   Wayland,
+diff --git a/Source/Core/Core/CMakeLists.txt b/Source/Core/Core/CMakeLists.txt
+index f30654c..cc9b5f5 100644
+--- a/Source/Core/Core/CMakeLists.txt
++++ b/Source/Core/Core/CMakeLists.txt
+@@ -559,13 +559,6 @@ add_library(core
+   Cheats/PatchEngine.h
+   PowerPC/BreakPoints.cpp
+   PowerPC/BreakPoints.h
+-  PowerPC/CachedInterpreter/CachedInterpreter_Disassembler.cpp
+-  PowerPC/CachedInterpreter/CachedInterpreter.cpp
+-  PowerPC/CachedInterpreter/CachedInterpreter.h
+-  PowerPC/CachedInterpreter/CachedInterpreterBlockCache.cpp
+-  PowerPC/CachedInterpreter/CachedInterpreterBlockCache.h
+-  PowerPC/CachedInterpreter/CachedInterpreterEmitter.cpp
+-  PowerPC/CachedInterpreter/CachedInterpreterEmitter.h
+   PowerPC/ConditionRegister.cpp
+   PowerPC/ConditionRegister.h
+   PowerPC/Expression.cpp
+@@ -661,6 +654,18 @@ add_library(core
+   Wii/WiiUtils.h
+ )
+ 
++if(NOT MODERNGEKKO_NO_JIT)
++  target_sources(core PRIVATE
++    PowerPC/CachedInterpreter/CachedInterpreter_Disassembler.cpp
++    PowerPC/CachedInterpreter/CachedInterpreter.cpp
++    PowerPC/CachedInterpreter/CachedInterpreter.h
++    PowerPC/CachedInterpreter/CachedInterpreterBlockCache.cpp
++    PowerPC/CachedInterpreter/CachedInterpreterBlockCache.h
++    PowerPC/CachedInterpreter/CachedInterpreterEmitter.cpp
++    PowerPC/CachedInterpreter/CachedInterpreterEmitter.h
++  )
++endif()
++
+ if(_M_X86_64)
+   target_sources(core PRIVATE
+     DSP/Jit/x64/DSPEmitter.cpp
+@@ -766,8 +771,6 @@ PUBLIC
+   pugixml
+   sfml-network
+   videonull
+-  videoogl
+-  videosoftware
+ 
+ PRIVATE
+   FatFs
+@@ -777,12 +780,21 @@ PRIVATE
+   ZLIB::ZLIB
+ )
+ 
++if(NOT DOLPHIN_APPLE_MOBILE)
++  target_link_libraries(core PUBLIC videoogl videosoftware)
++endif()
++
+ if(LIBUDEV_FOUND)
+   target_include_directories(core PRIVATE ${LIBUDEV_INCLUDE_DIR})
+   target_link_libraries(core PRIVATE ${LIBUDEV_LIBRARY})
+ endif()
+ 
+-if (APPLE)
++if (DOLPHIN_APPLE_MOBILE)
++  target_link_libraries(core
++  PRIVATE
++    resolv
++  )
++elseif (APPLE)
+   target_link_libraries(core
+   PRIVATE
+     ${CORESERV_LIBRARY}
+@@ -861,7 +873,9 @@ elseif(APPLE)
+   target_sources(core PRIVATE
+     HW/EXI/BBA/TAP_Apple.cpp
+   )
+-  target_link_libraries(core PUBLIC ${IOB_LIBRARY})
++  if(NOT DOLPHIN_APPLE_MOBILE)
++    target_link_libraries(core PUBLIC ${IOB_LIBRARY})
++  endif()
+ elseif(UNIX)
+   target_sources(core PRIVATE
+     HW/EXI/BBA/TAP_Unix.cpp
+diff --git a/Source/Core/Core/Config/MainSettings.h b/Source/Core/Core/Config/MainSettings.h
+index 14689b4..d190fae 100644
+--- a/Source/Core/Core/Config/MainSettings.h
++++ b/Source/Core/Core/Config/MainSettings.h
+@@ -21,6 +21,7 @@
+ #define BACKEND_OPENAL "OpenAL"
+ #define BACKEND_PULSEAUDIO "Pulse"
+ #define BACKEND_OPENSLES "OpenSLES"
++#define BACKEND_COREAUDIO_IOS "CoreAudio"
+ #define BACKEND_WASAPI _trans("WASAPI (Exclusive Mode)")
+ 
+ namespace PowerPC
+diff --git a/Source/Core/Core/HW/WiimoteEmu/WiimoteEmu.cpp b/Source/Core/Core/HW/WiimoteEmu/WiimoteEmu.cpp
+index 3350787..e132266 100644
+--- a/Source/Core/Core/HW/WiimoteEmu/WiimoteEmu.cpp
++++ b/Source/Core/Core/HW/WiimoteEmu/WiimoteEmu.cpp
+@@ -4,6 +4,8 @@
+ #include "Core/HW/WiimoteEmu/WiimoteEmu.h"
+ 
+ #include <algorithm>
++#include <cstdio>
++#include <cstdlib>
+ #include <fstream>
+ #include <memory>
+ #include <optional>
+@@ -400,6 +402,57 @@ void Wiimote::BuildDesiredWiimoteState(DesiredWiimoteState* target_state,
+                    IsSideways() ? dpad_sideways_bitmasks : dpad_bitmasks,
+                    m_input_override_function);
+ 
++  if (m_index == 0)
++  {
++    static const bool debug_input = [] {
++      const char* v = std::getenv("RHF_DEBUG_INPUT");
++      return v && v[0] != '\0' && v[0] != '0';
++    }();
++    if (debug_input)
++    {
++      static bool logged_bindings = false;
++      if (!logged_bindings)
++      {
++        logged_bindings = true;
++        std::fprintf(stderr,
++                     "[input] Wiimote1 device='%s' connected=%d sideways=%d upright=%d\n",
++                     GetDefaultDevice().ToString().c_str(), IsDefaultDeviceConnected() ? 1 : 0,
++                     IsSideways() ? 1 : 0, IsUpright() ? 1 : 0);
++        for (const auto& c : m_dpad->controls)
++        {
++          std::fprintf(stderr, "  [D-Pad/%s] expr='%s' bound=%d parse=%d\n", c->name.c_str(),
++                       c->control_ref->GetExpression().c_str(), c->control_ref->BoundCount(),
++                       static_cast<int>(c->control_ref->GetParseStatus()));
++        }
++        for (const auto& c : m_buttons->controls)
++        {
++          std::fprintf(stderr, "  [Buttons/%s] expr='%s' bound=%d parse=%d\n", c->name.c_str(),
++                       c->control_ref->GetExpression().c_str(), c->control_ref->BoundCount(),
++                       static_cast<int>(c->control_ref->GetParseStatus()));
++        }
++        std::fflush(stderr);
++      }
++      static u16 last_hex = 0xFFFF;
++      if (target_state->buttons.hex != last_hex)
++      {
++        last_hex = target_state->buttons.hex;
++        const u16 h = last_hex;
++        std::fprintf(
++            stderr,
++            "[input] hex=0x%04x [UP=%d DOWN=%d LEFT=%d RIGHT=%d | A=%d B=%d 1=%d 2=%d +=%d -=%d H=%d] raw_dpad=(%.0f,%.0f,%.0f,%.0f)\n",
++            h, (h & Wiimote::PAD_UP) ? 1 : 0, (h & Wiimote::PAD_DOWN) ? 1 : 0,
++            (h & Wiimote::PAD_LEFT) ? 1 : 0, (h & Wiimote::PAD_RIGHT) ? 1 : 0,
++            (h & Wiimote::BUTTON_A) ? 1 : 0, (h & Wiimote::BUTTON_B) ? 1 : 0,
++            (h & Wiimote::BUTTON_ONE) ? 1 : 0, (h & Wiimote::BUTTON_TWO) ? 1 : 0,
++            (h & Wiimote::BUTTON_PLUS) ? 1 : 0, (h & Wiimote::BUTTON_MINUS) ? 1 : 0,
++            (h & Wiimote::BUTTON_HOME) ? 1 : 0, m_dpad->controls[0]->GetState(),
++            m_dpad->controls[1]->GetState(), m_dpad->controls[2]->GetState(),
++            m_dpad->controls[3]->GetState());
++        std::fflush(stderr);
++      }
++    }
++  }
++
+   // Calculate accelerometer state.
+   // Calibration values are 8-bit but we want 10-bit precision, so << 2.
+   target_state->acceleration =
+diff --git a/Source/Core/Core/MemTools.cpp b/Source/Core/Core/MemTools.cpp
+index f66aca2..d75f44c 100644
+--- a/Source/Core/Core/MemTools.cpp
++++ b/Source/Core/Core/MemTools.cpp
+@@ -22,11 +22,11 @@
+ #ifdef _WIN32
+ #include "Common/Assert.h"
+ #endif
+-#if defined(__APPLE__) && !defined(USE_SIGACTION_ON_APPLE)
++#if defined(__APPLE__) && !defined(USE_SIGACTION_ON_APPLE) && !defined(_M_GENERIC)
+ #include "Common/Thread.h"
+ #endif
+ 
+-#if defined(__APPLE__)
++#if defined(__APPLE__) && !defined(_M_GENERIC)
+ #ifdef _M_X86_64
+ #define THREAD_STATE64_COUNT x86_THREAD_STATE64_COUNT
+ #define THREAD_STATE64 x86_THREAD_STATE64
+@@ -120,7 +120,7 @@ bool IsExceptionHandlerSupported()
+   return true;
+ }
+ 
+-#elif defined(__APPLE__) && !defined(USE_SIGACTION_ON_APPLE)
++#elif defined(__APPLE__) && !defined(USE_SIGACTION_ON_APPLE) && !defined(_M_GENERIC)
+ 
+ static void CheckKR(const char* name, kern_return_t kr)
+ {
+diff --git a/Source/Core/Core/PowerPC/JitInterface.cpp b/Source/Core/Core/PowerPC/JitInterface.cpp
+index d098c19..bcdd670 100644
+--- a/Source/Core/Core/PowerPC/JitInterface.cpp
++++ b/Source/Core/Core/PowerPC/JitInterface.cpp
+@@ -12,7 +12,9 @@
+ 
+ #include "Core/Core.h"
+ #include "Core/PowerPC/CPUCoreBase.h"
++#if !defined(MODERNGEKKO_NO_JIT)
+ #include "Core/PowerPC/CachedInterpreter/CachedInterpreter.h"
++#endif
+ #include "Core/PowerPC/JitCommon/JitBase.h"
+ #include "Core/PowerPC/MMU.h"
+ #include "Core/PowerPC/PPCSymbolDB.h"
+@@ -65,9 +67,11 @@ CPUCoreBase* JitInterface::InitJitCore(PowerPC::CPUCore core)
+     m_jit = std::make_unique<JitArm64>(m_system);
+     break;
+ #endif
++#if !defined(MODERNGEKKO_NO_JIT)
+   case PowerPC::CPUCore::CachedInterpreter:
+     m_jit = std::make_unique<CachedInterpreter>(m_system);
+     break;
++#endif
+ 
+   case PowerPC::CPUCore::StaticRecomp:
+     m_jit = std::make_unique<StaticRecompCore>(m_system, m_static_recomp_module_source);
+diff --git a/Source/Core/Core/PowerPC/PowerPC.cpp b/Source/Core/Core/PowerPC/PowerPC.cpp
+index 49c278b..8a748bf 100644
+--- a/Source/Core/Core/PowerPC/PowerPC.cpp
++++ b/Source/Core/Core/PowerPC/PowerPC.cpp
+@@ -228,12 +228,14 @@ void PowerPCManager::InitializeCPUCore(CPUCore cpu_core)
+ std::span<const CPUCore> AvailableCPUCores()
+ {
+   static constexpr auto cpu_cores = {
++#if !defined(MODERNGEKKO_NO_JIT)
+ #ifdef _M_X86_64
+       CPUCore::JIT64,
+ #elif defined(_M_ARM_64)
+       CPUCore::JITARM64,
+ #endif
+       CPUCore::CachedInterpreter,
++#endif
+       CPUCore::Interpreter,
+       CPUCore::StaticRecomp,
+   };
+@@ -243,7 +245,9 @@ std::span<const CPUCore> AvailableCPUCores()
+ 
+ CPUCore DefaultCPUCore()
+ {
+-#ifdef _M_X86_64
++#if defined(MODERNGEKKO_NO_JIT)
++  return CPUCore::StaticRecomp;
++#elif defined(_M_X86_64)
+   return CPUCore::JIT64;
+ #elif defined(_M_ARM_64)
+   return CPUCore::JITARM64;
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
+index e3581cc..b35499d 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
+@@ -10,7 +10,9 @@
+ #include <sstream>
+ 
+ #include "Common/Config/Config.h"
++#if !defined(MODERNGEKKO_NO_DYNAMIC_MODULES)
+ #include "Common/DynamicLibrary.h"
++#endif
+ #include "Common/FileUtil.h"
+ #include "Common/Logging/Log.h"
+ #include "Core/Config/MainSettings.h"
+@@ -19,12 +21,14 @@
+ #include "Core/PowerPC/StaticRecomp/StaticRecompLockstep.h"
+ #include "Core/System.h"
+ 
++#if !defined(MODERNGEKKO_NO_JIT)
+ #ifdef _M_X86_64
+ #include "Core/PowerPC/Jit64/Jit.h"
+ #endif
+ #ifdef _M_ARM_64
+ #include "Core/PowerPC/JitArm64/Jit.h"
+ #endif
++#endif
+ 
+ 
+ StaticRecompCore* g_static_recomp_core = nullptr;
+@@ -185,10 +189,12 @@ void StaticRecompCore::Init()
+   m_lockstep_verifier = std::make_unique<StaticRecompLockstep::StaticRecompLockstepVerifier>(*this);
+   m_lockstep_verifier->Init();
+ 
++#if !defined(MODERNGEKKO_NO_JIT)
+ #ifdef _M_ARM_64
+   m_fallback_jit = std::make_unique<JitArm64>(m_system);
+ #elif defined(_M_X86_64)
+   m_fallback_jit = std::make_unique<Jit64>(m_system);
++#endif
+ #endif
+   if (m_fallback_jit)
+   {
+@@ -229,8 +235,10 @@ void StaticRecompCore::Shutdown()
+   m_lockstep_verifier.reset();
+   m_block_cache.Shutdown();
+   m_module = nullptr;
++#if !defined(MODERNGEKKO_NO_DYNAMIC_MODULES)
+   if (m_library.IsOpen())
+     m_library.Close();
++#endif
+ 
+   if (m_fallback_jit)
+   {
+@@ -256,6 +264,10 @@ void StaticRecompCore::LoadModule()
+   }
+   else
+   {
++#if defined(MODERNGEKKO_NO_DYNAMIC_MODULES)
++    ERROR_LOG_FMT(POWERPC, "StaticRecomp: dynamic module loading disabled in static build.");
++    return;
++#else
+     if (path.empty() || !File::Exists(path) || !m_library.Open(path.c_str()))
+     {
+       ERROR_LOG_FMT(POWERPC, "StaticRecomp: failed to open explicit module '{}'.", path);
+@@ -264,13 +276,16 @@ void StaticRecompCore::LoadModule()
+     const auto get_module = reinterpret_cast<StaticRecompGetModuleFn>(
+         m_library.GetSymbolAddress(STATICRECOMP_GET_MODULE_SYMBOL));
+     desc = get_module ? get_module() : nullptr;
++#endif
+   }
+ 
+   const auto reject = [&](const std::string& why) {
+     ERROR_LOG_FMT(POWERPC, "StaticRecomp: rejecting module '{}': {}. Interpreter-only.", path, why);
+     m_module = nullptr;
++#if !defined(MODERNGEKKO_NO_DYNAMIC_MODULES)
+     if (m_library.IsOpen())
+       m_library.Close();
++#endif
+   };
+ 
+   if (!desc)
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
+index d084fea..6bcb385 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
+@@ -9,7 +9,9 @@
+ #include <vector>
+ 
+ #include "Common/CommonTypes.h"
++#if !defined(MODERNGEKKO_NO_DYNAMIC_MODULES)
+ #include "Common/DynamicLibrary.h"
++#endif
+ #include "Core/PowerPC/JitCommon/JitBase.h"
+ #include "Core/PowerPC/JitCommon/JitCache.h"
+ #include "Core/PowerPC/StaticRecomp/StaticRecompABI.h"
+@@ -161,7 +163,9 @@ private:
+   EmptyBlockCache m_block_cache{*this};
+ 
+   CPUState m_guest{};
++#if !defined(MODERNGEKKO_NO_DYNAMIC_MODULES)
+   Common::DynamicLibrary m_library;
++#endif
+   StaticRecompModuleSource m_module_source;
+   const StaticRecompModuleDesc* m_module = nullptr;
+   bool m_module_active = false;
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp
+index 2bed07c..7365841 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp
+@@ -57,7 +57,11 @@ void StaticRecompLockstepVerifier::Init()
+     ERROR_LOG_FMT(POWERPC, "StaticRecomp: LOCKSTEP requested but no module loaded; ignored.");
+     return;
+   }
++#if defined(MODERNGEKKO_NO_DYNAMIC_MODULES)
++  m_set_mem_journal = nullptr;
++#else
+   m_set_mem_journal = reinterpret_cast<SetMemJournalFn>(m_core.m_library.GetSymbolAddress("ppc_set_mem_write_journal"));
++#endif
+   if (!m_set_mem_journal)
+   {
+     std::fprintf(stderr, "[lockstep] module lacks ppc_set_mem_write_journal export; "
+diff --git a/Source/Core/DolphinNoGUI/Platform.h b/Source/Core/DolphinNoGUI/Platform.h
+index 5b0729a..7c2a764 100644
+--- a/Source/Core/DolphinNoGUI/Platform.h
++++ b/Source/Core/DolphinNoGUI/Platform.h
+@@ -54,6 +54,7 @@ public:
+ 
+ #ifdef __APPLE__
+   static std::unique_ptr<Platform> CreateMacOSPlatform();
++  static std::unique_ptr<Platform> CreateIOSPlatform(void* metal_layer, float scale);
+ #endif
+ 
+ protected:
+diff --git a/Source/Core/DolphinNoGUI/PlatformIOS.cpp b/Source/Core/DolphinNoGUI/PlatformIOS.cpp
+new file mode 100644
+index 0000000..4aa3989
+--- /dev/null
++++ b/Source/Core/DolphinNoGUI/PlatformIOS.cpp
+@@ -0,0 +1,50 @@
++// Copyright 2026 RhythmHeavenWiiPort contributors
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++#include <chrono>
++#include <thread>
++
++#include "Core/Core.h"
++#include "Core/System.h"
++#include "DolphinNoGUI/Platform.h"
++
++namespace
++{
++class PlatformIOS final : public Platform
++{
++public:
++  PlatformIOS(void* metal_layer, float scale) : m_metal_layer(metal_layer), m_scale(scale) {}
++
++  void SetTitle(const std::string& /*title*/) override {}
++
++  void MainLoop() override
++  {
++    while (m_running.IsSet())
++    {
++      UpdateRunningFlag();
++      Core::HostDispatchJobs(Core::System::GetInstance());
++      std::this_thread::sleep_for(std::chrono::milliseconds(4));
++    }
++  }
++
++  WindowSystemInfo GetWindowSystemInfo() const override
++  {
++    WindowSystemInfo wsi;
++    wsi.type = WindowSystemType::iOS;
++    wsi.display_connection = nullptr;
++    wsi.render_window = m_metal_layer;
++    wsi.render_surface = m_metal_layer;
++    wsi.render_surface_scale = m_scale > 0.0f ? m_scale : 1.0f;
++    return wsi;
++  }
++
++private:
++  void* m_metal_layer = nullptr;
++  float m_scale = 1.0f;
++};
++}  // namespace
++
++std::unique_ptr<Platform> Platform::CreateIOSPlatform(void* metal_layer, float scale)
++{
++  return std::make_unique<PlatformIOS>(metal_layer, scale);
++}
+diff --git a/Source/Core/InputCommon/CMakeLists.txt b/Source/Core/InputCommon/CMakeLists.txt
+index ddf8c30..722433d 100644
+--- a/Source/Core/InputCommon/CMakeLists.txt
++++ b/Source/Core/InputCommon/CMakeLists.txt
+@@ -113,7 +113,7 @@ if(WIN32)
+     )
+   endif()
+   target_link_libraries(inputcommon PRIVATE cfgmgr32.lib dinput8.lib dxguid.lib)
+-elseif(APPLE)
++elseif(APPLE AND NOT DOLPHIN_APPLE_MOBILE)
+   target_sources(inputcommon PRIVATE
+     ControllerInterface/Quartz/Quartz.h
+     ControllerInterface/Quartz/Quartz.mm
+@@ -149,7 +149,7 @@ elseif(ANDROID)
+   )
+ endif()
+ 
+-if(NOT ANDROID)
++if(TARGET LibUSB::LibUSB)
+   target_link_libraries(inputcommon PUBLIC LibUSB::LibUSB)
+ endif()
+ 
+diff --git a/Source/Core/InputCommon/ControllerInterface/ControllerInterface.h b/Source/Core/InputCommon/ControllerInterface/ControllerInterface.h
+index 8f7f4ba..2f4e76f 100644
+--- a/Source/Core/InputCommon/ControllerInterface/ControllerInterface.h
++++ b/Source/Core/InputCommon/ControllerInterface/ControllerInterface.h
+@@ -15,6 +15,10 @@
+ #include "InputCommon/ControllerInterface/CoreDevice.h"
+ #include "InputCommon/ControllerInterface/InputBackend.h"
+ 
++#if defined(__APPLE__)
++#include <TargetConditionals.h>
++#endif
++
+ // enable disable sources
+ #ifdef _WIN32
+ #define CIFACE_USE_WIN32
+@@ -22,7 +26,7 @@
+ #ifdef HAVE_X11
+ #define CIFACE_USE_XLIB
+ #endif
+-#if defined(__APPLE__)
++#if defined(__APPLE__) && TARGET_OS_OSX
+ #define CIFACE_USE_OSX
+ #endif
+ #if defined(HAVE_LIBEVDEV) && defined(HAVE_LIBUDEV)
+diff --git a/Source/Core/InputCommon/ControllerInterface/Quartz/QuartzKeyboardAndMouse.mm b/Source/Core/InputCommon/ControllerInterface/Quartz/QuartzKeyboardAndMouse.mm
+index 5f0022c..6c22c10 100644
+--- a/Source/Core/InputCommon/ControllerInterface/Quartz/QuartzKeyboardAndMouse.mm
++++ b/Source/Core/InputCommon/ControllerInterface/Quartz/QuartzKeyboardAndMouse.mm
+@@ -3,6 +3,10 @@
+ 
+ #include "InputCommon/ControllerInterface/Quartz/QuartzKeyboardAndMouse.h"
+ 
++#include <array>
++#include <atomic>
++#include <cstdio>
++#include <cstdlib>
+ #include <map>
+ #include <mutex>
+ 
+@@ -14,6 +18,97 @@
+ #include "InputCommon/ControllerInterface/ControllerInterface.h"
+ #include "InputCommon/ControllerInterface/Quartz/Quartz.h"
+ 
++namespace
++{
++std::array<std::atomic<bool>, 128> s_nsevent_key_state{};
++std::atomic<bool> s_nsevent_monitor_installed{false};
++
++void ClearAllKeyStates()
++{
++  for (auto& k : s_nsevent_key_state)
++    k.store(false, std::memory_order_relaxed);
++}
++
++void EnsureKeyEventMonitorInstalled()
++{
++  if (s_nsevent_monitor_installed.exchange(true))
++    return;
++
++  auto install = ^{
++    ClearAllKeyStates();
++    [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskKeyDown | NSEventMaskKeyUp |
++                                                   NSEventMaskFlagsChanged)
++                                          handler:^NSEvent*(NSEvent* event) {
++                                            const NSEventType type = [event type];
++                                            const unsigned short kc = [event keyCode];
++                                            if (type == NSEventTypeKeyDown)
++                                            {
++                                              if (kc < s_nsevent_key_state.size())
++                                                s_nsevent_key_state[kc].store(
++                                                    true, std::memory_order_relaxed);
++                                              // Keep Cmd shortcuts and F-keys for menu bar; swallow
++                                              // regular game keys to prevent macOS system beep.
++                                              const NSEventModifierFlags mods =
++                                                  [event modifierFlags];
++                                              const bool is_cmd =
++                                                  (mods & NSEventModifierFlagCommand) != 0;
++                                              const bool is_fn_key =
++                                                  kc == kVK_F1 || kc == kVK_F2 || kc == kVK_F3 ||
++                                                  kc == kVK_F4 || kc == kVK_F5 || kc == kVK_F6 ||
++                                                  kc == kVK_F7 || kc == kVK_F8 || kc == kVK_F9 ||
++                                                  kc == kVK_F10 || kc == kVK_F11 || kc == kVK_F12;
++                                              if (!is_cmd && !is_fn_key)
++                                                return nil;
++                                            }
++                                            else if (type == NSEventTypeKeyUp)
++                                            {
++                                              if (kc < s_nsevent_key_state.size())
++                                                s_nsevent_key_state[kc].store(
++                                                    false, std::memory_order_relaxed);
++                                            }
++                                            else if (type == NSEventTypeFlagsChanged)
++                                            {
++                                              const NSEventModifierFlags flags =
++                                                  [event modifierFlags];
++                                              if (kc == kVK_Shift || kc == kVK_RightShift)
++                                                s_nsevent_key_state[kc].store(
++                                                    (flags & NSEventModifierFlagShift) != 0,
++                                                    std::memory_order_relaxed);
++                                              else if (kc == kVK_Control || kc == kVK_RightControl)
++                                                s_nsevent_key_state[kc].store(
++                                                    (flags & NSEventModifierFlagControl) != 0,
++                                                    std::memory_order_relaxed);
++                                              else if (kc == kVK_Option || kc == kVK_RightOption)
++                                                s_nsevent_key_state[kc].store(
++                                                    (flags & NSEventModifierFlagOption) != 0,
++                                                    std::memory_order_relaxed);
++                                              else if (kc == kVK_Command || kc == kVK_RightCommand)
++                                                s_nsevent_key_state[kc].store(
++                                                    (flags & NSEventModifierFlagCommand) != 0,
++                                                    std::memory_order_relaxed);
++                                              else if (kc == kVK_CapsLock)
++                                                s_nsevent_key_state[kc].store(
++                                                    (flags & NSEventModifierFlagCapsLock) != 0,
++                                                    std::memory_order_relaxed);
++                                            }
++                                            return event;
++                                          }];
++    [[NSNotificationCenter defaultCenter]
++        addObserverForName:NSApplicationDidResignActiveNotification
++                    object:nil
++                     queue:nil
++                usingBlock:^(NSNotification*) {
++                  ClearAllKeyStates();
++                }];
++  };
++
++  if ([NSThread isMainThread])
++    install();
++  else
++    dispatch_async(dispatch_get_main_queue(), install);
++}
++}  // namespace
++
+ /// Helper class to get window position data from threads other than the main thread
+ @interface DolWindowPositionObserver : NSObject
+ 
+@@ -191,7 +286,9 @@ - (void)dealloc
+ 
+ ControlState KeyboardAndMouse::Key::GetState() const
+ {
+-  return CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, m_keycode) != 0;
++  if (m_keycode < s_nsevent_key_state.size())
++    return s_nsevent_key_state[m_keycode].load(std::memory_order_relaxed) ? 1.0 : 0.0;
++  return 0.0;
+ }
+ 
+ std::string KeyboardAndMouse::Key::GetName() const
+@@ -235,6 +332,7 @@ - (void)dealloc
+ {
+   NSView* cocoa_view = (__bridge NSView*)view;
+   m_window_pos_observer = [[DolWindowPositionObserver alloc] initWithView:cocoa_view];
++  EnsureKeyEventMonitorInstalled();
+ }
+ 
+ Core::DeviceRemoval KeyboardAndMouse::UpdateInput()
+diff --git a/Source/Core/InputCommon/ControllerInterface/Touch/InputOverrider.cpp b/Source/Core/InputCommon/ControllerInterface/Touch/InputOverrider.cpp
+index 9ddbaff..862e54a 100644
+--- a/Source/Core/InputCommon/ControllerInterface/Touch/InputOverrider.cpp
++++ b/Source/Core/InputCommon/ControllerInterface/Touch/InputOverrider.cpp
+@@ -6,6 +6,7 @@
+ 
+ #include <array>
+ #include <map>
++#include <mutex>
+ #include <optional>
+ #include <string>
+ #include <string_view>
+@@ -41,6 +42,7 @@ struct InputState
+ using ControlsMap = std::map<std::pair<std::string_view, std::string_view>, ControlID>;
+ using StateArray = std::array<InputState, ControlID::NUMBER_OF_CONTROLS>;
+ 
++std::mutex s_state_mutex;
+ std::array<StateArray, 4> s_state_arrays;
+ 
+ const ControlsMap s_gcpad_controls_map = {{
+@@ -157,6 +159,7 @@ ControllerEmu::InputOverrideFunction GetInputOverrideFunction(const ControlsMap&
+       return std::nullopt;
+ 
+     const ControlID control = it->second;
++    std::lock_guard lock(s_state_mutex);
+     InputState& input_state = state_array[control];
+     if (input_state.normal_state != controller_state)
+     {
+@@ -199,6 +202,7 @@ void UnregisterGameCubeInputOverrider(int controller_index)
+ {
+   Pad::GetConfig()->GetController(controller_index)->ClearInputOverrideFunction();
+ 
++  std::lock_guard lock(s_state_mutex);
+   for (size_t i = ControlID::FIRST_GC_CONTROL; i <= ControlID::LAST_GC_CONTROL; ++i)
+     s_state_arrays[controller_index][i].overriding = false;
+ }
+@@ -217,12 +221,14 @@ void UnregisterWiiInputOverrider(int controller_index)
+   attachments[WiimoteEmu::ExtensionNumber::NUNCHUK]->ClearInputOverrideFunction();
+   attachments[WiimoteEmu::ExtensionNumber::CLASSIC]->ClearInputOverrideFunction();
+ 
++  std::lock_guard lock(s_state_mutex);
+   for (size_t i = ControlID::FIRST_WII_CONTROL; i <= ControlID::LAST_WII_CONTROL; ++i)
+     s_state_arrays[controller_index][i].overriding = false;
+ }
+ 
+ void SetControlState(int controller_index, ControlID control, double state)
+ {
++  std::lock_guard lock(s_state_mutex);
+   InputState& input_state = s_state_arrays[controller_index][control];
+ 
+   input_state.override_state = state;
+@@ -231,6 +237,7 @@ void SetControlState(int controller_index, ControlID control, double state)
+ 
+ void ClearControlState(int controller_index, ControlID control)
+ {
++  std::lock_guard lock(s_state_mutex);
+   InputState& input_state = s_state_arrays[controller_index][control];
+ 
+   input_state.overriding = false;
+diff --git a/Source/Core/InputCommon/GCAdapter.cpp b/Source/Core/InputCommon/GCAdapter.cpp
+index 2b4f9bd..942c060 100644
+--- a/Source/Core/InputCommon/GCAdapter.cpp
++++ b/Source/Core/InputCommon/GCAdapter.cpp
+@@ -3,12 +3,15 @@
+ 
+ #include "InputCommon/GCAdapter.h"
+ 
+-#ifndef ANDROID
++#if defined(__LIBUSB__)
+ #define GCADAPTER_USE_LIBUSB_IMPLEMENTATION true
+ #define GCADAPTER_USE_ANDROID_IMPLEMENTATION false
+-#else
++#elif defined(ANDROID)
+ #define GCADAPTER_USE_LIBUSB_IMPLEMENTATION false
+ #define GCADAPTER_USE_ANDROID_IMPLEMENTATION true
++#else
++#define GCADAPTER_USE_LIBUSB_IMPLEMENTATION false
++#define GCADAPTER_USE_ANDROID_IMPLEMENTATION false
+ #endif
+ 
+ #include <array>
+@@ -485,6 +488,9 @@ void SetAdapterCallback(std::function<void(void)> func)
+ 
+ static void StartScanThread()
+ {
++#if !GCADAPTER_USE_LIBUSB_IMPLEMENTATION && !GCADAPTER_USE_ANDROID_IMPLEMENTATION
++  return;
++#else
+   if (s_adapter_detect_thread_running.IsSet())
+     return;
+ #if GCADAPTER_USE_LIBUSB_IMPLEMENTATION
+@@ -493,6 +499,7 @@ static void StartScanThread()
+ #endif
+   s_adapter_detect_thread_running.Set(true);
+   s_adapter_detect_thread = std::thread(ScanThreadFunc);
++#endif
+ }
+ 
+ static void StopScanThread()
+@@ -842,6 +849,8 @@ GCPadStatus Input(int chan)
+ #elif GCADAPTER_USE_ANDROID_IMPLEMENTATION
+   if (!s_detected || !s_fd)
+     return {};
++#else
++  return {};
+ #endif
+ 
+   std::lock_guard lk(s_read_mutex);
+@@ -1032,6 +1041,8 @@ void Output(int chan, u8 rumble_command)
+ #elif GCADAPTER_USE_ANDROID_IMPLEMENTATION
+   if (!s_detected || !s_fd)
+     return;
++#else
++  return;
+ #endif
+ 
+   // Skip over rumble commands if it has not changed or the controller is wireless
+@@ -1070,6 +1081,10 @@ bool IsDetected(const char** error_message)
+   return false;
+ #elif GCADAPTER_USE_ANDROID_IMPLEMENTATION
+   return s_detected;
++#else
++  if (error_message)
++    *error_message = nullptr;
++  return false;
+ #endif
+ }
+ 
+diff --git a/Source/Core/UICommon/AutoUpdate.cpp b/Source/Core/UICommon/AutoUpdate.cpp
+index f90f4d5..e977bab 100644
+--- a/Source/Core/UICommon/AutoUpdate.cpp
++++ b/Source/Core/UICommon/AutoUpdate.cpp
+@@ -24,10 +24,11 @@
+ #endif
+ 
+ #ifdef __APPLE__
++#include <TargetConditionals.h>
+ #include <sys/stat.h>
+ #endif
+ 
+-#if defined(_WIN32) || defined(__APPLE__)
++#if defined(_WIN32) || (defined(__APPLE__) && TARGET_OS_OSX)
+ #define OS_SUPPORTS_UPDATER
+ #include "Common/CommonFuncs.h"
+ #include "Common/CommonPaths.h"
+@@ -41,7 +42,7 @@ namespace
+ std::atomic_bool s_check_in_progress = false;
+ bool s_update_triggered = false;
+ 
+-#ifdef __APPLE__
++#if defined(__APPLE__) && TARGET_OS_OSX
+ const char UPDATER_CONTENT_PATH[] = "/Contents/MacOS/Dolphin Updater";
+ #endif
+ 
+diff --git a/Source/Core/UICommon/CMakeLists.txt b/Source/Core/UICommon/CMakeLists.txt
+index e141eab..3c68a3c 100644
+--- a/Source/Core/UICommon/CMakeLists.txt
++++ b/Source/Core/UICommon/CMakeLists.txt
+@@ -31,9 +31,12 @@ PUBLIC
+ 
+ PRIVATE
+   fmt::fmt
+-  $<$<BOOL:APPLE>:${IOK_LIBRARY}>
+ )
+ 
++if(APPLE AND NOT DOLPHIN_APPLE_MOBILE)
++  target_link_libraries(uicommon PRIVATE ${IOK_LIBRARY})
++endif()
++
+ if ((DEFINED CMAKE_ANDROID_ARCH_ABI AND CMAKE_ANDROID_ARCH_ABI MATCHES "x86|x86_64") OR
+     (NOT DEFINED CMAKE_ANDROID_ARCH_ABI AND _M_X86_64))
+   target_link_libraries(uicommon PRIVATE bdisasm)
+diff --git a/Source/Core/UICommon/UICommon.cpp b/Source/Core/UICommon/UICommon.cpp
+index 01dc87b..5a5b2ac 100644
+--- a/Source/Core/UICommon/UICommon.cpp
++++ b/Source/Core/UICommon/UICommon.cpp
+@@ -56,8 +56,11 @@
+ #endif
+ 
+ #ifdef __APPLE__
++#include <TargetConditionals.h>
++#if TARGET_OS_OSX
+ #include <IOKit/pwr_mgt/IOPMLib.h>
+ #endif
++#endif
+ 
+ namespace UICommon
+ {
+@@ -517,7 +520,7 @@ void InhibitScreenSaver(bool inhibit)
+                           (inhibit ? (ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) : 0));
+ #endif
+ 
+-#ifdef __APPLE__
++#if defined(__APPLE__) && TARGET_OS_OSX
+   static IOPMAssertionID s_power_assertion = kIOPMNullAssertionID;
+   if (inhibit)
+   {
+diff --git a/Source/Core/VideoBackends/CMakeLists.txt b/Source/Core/VideoBackends/CMakeLists.txt
+index e56dd03..b35c7b6 100644
+--- a/Source/Core/VideoBackends/CMakeLists.txt
++++ b/Source/Core/VideoBackends/CMakeLists.txt
+@@ -1,6 +1,8 @@
+-add_subdirectory(OGL)
++if(NOT DOLPHIN_APPLE_MOBILE)
++  add_subdirectory(OGL)
++  add_subdirectory(Software)
++endif()
+ add_subdirectory(Null)
+-add_subdirectory(Software)
+ 
+ if(WIN32)
+   if(MSVC)
+diff --git a/Source/Core/VideoBackends/Metal/MTLGfx.mm b/Source/Core/VideoBackends/Metal/MTLGfx.mm
+index 4b744fe..76ed268 100644
+--- a/Source/Core/VideoBackends/Metal/MTLGfx.mm
++++ b/Source/Core/VideoBackends/Metal/MTLGfx.mm
+@@ -3,6 +3,8 @@
+ 
+ #include "VideoBackends/Metal/MTLGfx.h"
+ 
++#include <TargetConditionals.h>
++
+ #include "VideoBackends/Metal/MTLBoundingBox.h"
+ #include "VideoBackends/Metal/MTLObjectCache.h"
+ #include "VideoBackends/Metal/MTLPipeline.h"
+@@ -21,7 +23,9 @@
+ Metal::Gfx::Gfx(MRCOwned<CAMetalLayer*> layer) : m_layer(std::move(layer))
+ {
+   UpdateActiveConfig();
++#if TARGET_OS_OSX
+   [m_layer setDisplaySyncEnabled:g_ActiveConfig.bVSyncActive];
++#endif
+ 
+   SetupSurface();
+   g_state_tracker->FlushEncoders();
+@@ -94,7 +98,7 @@ static MTLTextureType FromAbstract(AbstractTextureType type, bool multisample)
+     const size_t stride = config.GetStride();
+     const size_t buffer_size = stride * static_cast<size_t>(config.height);
+ 
+-    MTLResourceOptions options = MTLStorageModeShared;
++    MTLResourceOptions options = MTLResourceStorageModeShared;
+     if (type == StagingTextureType::Upload)
+       options |= MTLResourceCPUCacheModeWriteCombined;
+ 
+@@ -288,8 +292,10 @@ static MTLTextureType FromAbstract(AbstractTextureType type, bool multisample)
+ {
+   AbstractGfx::OnConfigChanged(bits);
+ 
++#if TARGET_OS_OSX
+   if (bits & CONFIG_CHANGE_BIT_VSYNC)
+     [m_layer setDisplaySyncEnabled:g_ActiveConfig.bVSyncActive];
++#endif
+ 
+   if (bits & CONFIG_CHANGE_BIT_ANISOTROPY)
+   {
+@@ -455,9 +461,11 @@ static MTLTextureType FromAbstract(AbstractTextureType type, bool multisample)
+     CheckForSurfaceChange();
+     CheckForSurfaceResize();
+     m_drawable = MRCRetain([m_layer nextDrawable]);
++    if (!m_drawable)
++      return false;
+     m_backbuffer->UpdateBackbufferTexture([m_drawable texture]);
+     SetAndClearFramebuffer(m_backbuffer.get(), clear_color);
+-    return m_drawable != nullptr;
++    return true;
+   }
+ }
+ 
+diff --git a/Source/Core/VideoBackends/Metal/MTLMain.mm b/Source/Core/VideoBackends/Metal/MTLMain.mm
+index ff8480e..abe07ef 100644
+--- a/Source/Core/VideoBackends/Metal/MTLMain.mm
++++ b/Source/Core/VideoBackends/Metal/MTLMain.mm
+@@ -56,6 +56,7 @@ static bool WindowSystemTypeSupportsMetal(WindowSystemType type)
+   switch (type)
+   {
+   case WindowSystemType::MacOS:
++  case WindowSystemType::iOS:
+   case WindowSystemType::Headless:
+     return true;
+   default:
+diff --git a/Source/Core/VideoBackends/Metal/MTLUtil.h b/Source/Core/VideoBackends/Metal/MTLUtil.h
+index 1752c82..935475f 100644
+--- a/Source/Core/VideoBackends/Metal/MTLUtil.h
++++ b/Source/Core/VideoBackends/Metal/MTLUtil.h
+@@ -3,7 +3,10 @@
+ 
+ #pragma once
+ 
++#include <TargetConditionals.h>
++#if TARGET_OS_OSX
+ #include <AppKit/NSScreen.h>
++#endif
+ #include <Metal/Metal.h>
+ 
+ #include <vector>
+diff --git a/Source/Core/VideoBackends/Metal/MTLUtil.mm b/Source/Core/VideoBackends/Metal/MTLUtil.mm
+index 9298c5b..17c0b53 100644
+--- a/Source/Core/VideoBackends/Metal/MTLUtil.mm
++++ b/Source/Core/VideoBackends/Metal/MTLUtil.mm
+@@ -78,8 +78,12 @@
+   backend_info->bSupportsPartialMultisampleResolve = false;
+   backend_info->bSupportsDynamicVertexLoader = true;
+   backend_info->bSupportsVSLinePointExpand = true;
++#if TARGET_OS_OSX
+   backend_info->bSupportsHDROutput =
+       1.0 < [[NSScreen deepestScreen] maximumPotentialExtendedDynamicRangeColorComponentValue];
++#else
++  backend_info->bSupportsHDROutput = false;
++#endif
+ }
+ 
+ void Metal::Util::PopulateBackendInfoAdapters(BackendInfo* backend_info,
+@@ -264,8 +268,10 @@ fragment float4 is_helper_test() {
+   backend_info->bSupportsDepthClamp = [device supportsFamily:MTLGPUFamilyApple4];
+ 
+   bool supports_bcn = false;
++#if TARGET_OS_IOS
+   if (@available(iOS 16.4, *))
+     supports_bcn = [device supportsBCTextureCompression];
++#endif
+   backend_info->bSupportsST3CTextures = supports_bcn;
+   backend_info->bSupportsBPTCTextures = supports_bcn;
+ 
+@@ -324,6 +330,10 @@ fragment float4 is_helper_test() {
+ 
+ // clang-format off
+ 
++// Don't complain about BCn formats requiring iOS 16.4, these are just enum conversions
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wunguarded-availability"
++
+ AbstractTextureFormat Metal::Util::ToAbstract(MTLPixelFormat format)
+ {
+   switch (format)
+@@ -348,10 +358,6 @@ fragment float4 is_helper_test() {
+   }
+ }
+ 
+-// Don't complain about BCn formats requiring iOS 16.4, these are just enum conversions
+-#pragma clang diagnostic push
+-#pragma clang diagnostic ignored "-Wunguarded-availability"
+-
+ MTLPixelFormat Metal::Util::FromAbstract(AbstractTextureFormat format)
+ {
+   switch (format)
+@@ -552,7 +558,7 @@ fragment float4 is_helper_test() {
+   spirv_cross::CompilerMSL::Options options;
+ #if TARGET_OS_OSX
+   options.platform = spirv_cross::CompilerMSL::Options::macOS;
+-#elif TARGET_OS_IOS
++#elif TARGET_OS_IPHONE
+   options.platform = spirv_cross::CompilerMSL::Options::iOS;
+   // Otherwise SPIRV-Cross will try to compile subgroup ops to quad ops instead
+   // (And crash because there's no quad_min or quad_max)
+diff --git a/module-template/CMakeLists.txt b/module-template/CMakeLists.txt
+index dac92e8..47279aa 100644
+--- a/module-template/CMakeLists.txt
++++ b/module-template/CMakeLists.txt
+@@ -84,20 +84,32 @@ if(NOT CHUNK_INPUTS)
+   message(FATAL_ERROR "DolRecomp output has no generated chunks in ${GENERATED_DIR}/chunks")
+ endif()
+ 
+-add_library(${MODULE_NAME} SHARED
++option(RECOMPCORE_MODULE_STATIC
++  "Build per-game native module as a static library for single-binary / iOS linking" OFF)
++
++set(MODULE_CORE_SOURCES
+   module_export.c
+   "${MODULE_TABLES}"
+   "${GXRUNTIME_DIR}/src/core/cpu.c"
+-  "${GXRUNTIME_DIR}/src/core/cpu_exception.c"
+   "${GXRUNTIME_DIR}/src/core/cpu_interpreter.c"
+   "${GXRUNTIME_DIR}/src/core/cpu_interpreter_table.c"
+   "${GXRUNTIME_DIR}/src/core/cpu_interpreter_float.c"
+   "${GXRUNTIME_DIR}/src/core/cpu_interpreter_integer.c"
+   ${CHUNK_INPUTS})
++if(NOT RECOMPCORE_MODULE_STATIC)
++  list(APPEND MODULE_CORE_SOURCES "${GXRUNTIME_DIR}/src/core/cpu_exception.c")
++endif()
++
++if(RECOMPCORE_MODULE_STATIC)
++  add_library(${MODULE_NAME} STATIC ${MODULE_CORE_SOURCES})
++else()
++  add_library(${MODULE_NAME} SHARED ${MODULE_CORE_SOURCES})
++  set_target_properties(${MODULE_NAME} PROPERTIES
++    PREFIX ""
++    OUTPUT_NAME "${MODULE_NAME}")
++endif()
+ 
+ set_target_properties(${MODULE_NAME} PROPERTIES
+-  PREFIX ""
+-  OUTPUT_NAME "${MODULE_NAME}"
+   UNITY_BUILD OFF
+   C_VISIBILITY_PRESET hidden)
+ set_source_files_properties("${MODULE_TABLES}" PROPERTIES HEADER_FILE_ONLY TRUE GENERATED TRUE)
+@@ -119,7 +131,7 @@ target_include_directories(${MODULE_NAME} PRIVATE
+ if(NOT WIN32)
+   target_link_libraries(${MODULE_NAME} PRIVATE m)
+ endif()
+-if(UNIX AND NOT APPLE)
++if(NOT RECOMPCORE_MODULE_STATIC AND UNIX AND NOT APPLE)
+   target_link_options(${MODULE_NAME} PRIVATE
+     "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/module.exports")
+   set_property(TARGET ${MODULE_NAME} APPEND PROPERTY LINK_DEPENDS

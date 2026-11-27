@@ -1,0 +1,73 @@
+# ==============================================================================
+# Copyrighted Game Data & Derived Static Recompilation Outputs (NEVER COMMIT)
+# ==============================================================================
+# Wii / GameCube disc images
+*.rvz
+*.iso
+*.wbfs
+*.gcz
+*.wia
+*.gcm
+*.ciso
+*.nkit.*
+
+# Extracted disc partitions, executables, assets, signatures, and banners
+extracted/
+GameData/
+*.dol
+*.rel
+*.bnr
+*.brsar
+*.brstm
+*.szs
+*.arc
+*.tpl
+*.wad
+ticket.bin
+tmd.bin
+cert.bin
+h3.bin
+boot.bin
+bi2.bin
+fst.bin
+apploader.img
+
+# Statically recompiled C++ code lifted from copyrighted main.dol
+generated/
+dolrecomp-output/
+somj01_recomp/
+generated_smc.txt
+g*_recomp.dylib
+libg*_recomp.a
+
+# Game save files & local runtime user directories
+user-dir/
+Riq.dat
+Riq.dat.*
+banner.bin
+
+# ==============================================================================
+# Build Outputs, Packaged Bundles & Third-Party Dependency Clones
+# ==============================================================================
+build/
+refs/
+DerivedData/
+*.app/
+*.ipa
+*.xcarchive
+*.xcodeproj/
+*.xcworkspace/
+*.dSYM/
+*.icns
+
+# ==============================================================================
+# OS, Editor & Python Artifacts
+# ==============================================================================
+.DS_Store
+._*
+__pycache__/
+*.py[cod]
+.vscode/
+.idea/
+*.swp
+*~
