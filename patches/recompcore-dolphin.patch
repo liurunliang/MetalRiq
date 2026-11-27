@@ -1248,7 +1248,7 @@ new file mode 100644
 index 0000000..4aa3989
 --- /dev/null
 +++ b/Source/Core/DolphinNoGUI/PlatformIOS.cpp
-@@ -0,0 +1,50 @@
+@@ -0,0 +1,55 @@
 +// Copyright 2026 RhythmHeavenWiiPort contributors
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
@@ -1272,6 +1272,11 @@ index 0000000..4aa3989
 +  {
 +    while (m_running.IsSet())
 +    {
++      if (m_shutdown_requested.TestAndClear())
++      {
++        m_running.Clear();
++        break;
++      }
 +      UpdateRunningFlag();
 +      Core::HostDispatchJobs(Core::System::GetInstance());
 +      std::this_thread::sleep_for(std::chrono::milliseconds(4));
