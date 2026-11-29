@@ -35,6 +35,19 @@ BOOL IsRemoteControlDevice(GCController* controller)
          StringContainsInsensitive(category, @"Control Center Remote");
 }
 
+BOOL HasDirectionalClickpad(GCController* controller)
+{
+  GCPhysicalInputProfile* profile = controller.physicalInputProfile;
+  if (!profile)
+    return NO;
+  if (@available(iOS 14.5, macOS 11.3, tvOS 14.5, *))
+  {
+    if (profile.dpads[GCInputDirectionalCardinalDpad] != nil)
+      return YES;
+  }
+  return NO;
+}
+
 BOOL UsesSingleJoyConOrMicroProfile(GCController* controller)
 {
   return controller.extendedGamepad == nil && controller.microGamepad != nil;
@@ -65,7 +78,7 @@ void DisableSystemGestureDelay(GCControllerElement* _Nullable element)
 {
   if (!element)
     return;
-  if (@available(iOS 14.0, macOS 11.0, *))
+  if (@available(iOS 14.0, macOS 11.0, tvOS 14.0, *))
   {
     element.preferredSystemGestureState = GCSystemGestureStateDisabled;
   }
@@ -78,7 +91,10 @@ void ClearHandlersOnController(GCController* _Nullable controller)
   if (controller.extendedGamepad)
     controller.extendedGamepad.valueChangedHandler = nil;
   if (controller.microGamepad)
+  {
     controller.microGamepad.valueChangedHandler = nil;
+    controller.microGamepad.buttonMenu.pressedChangedHandler = nil;
+  }
   if (controller.physicalInputProfile)
     controller.physicalInputProfile.valueDidChangeHandler = nil;
   controller.playerIndex = GCControllerPlayerIndexUnset;
@@ -98,6 +114,8 @@ void ClearHandlersOnController(GCController* _Nullable controller)
   std::atomic<bool> _applicationActive;
   std::atomic<bool> _requireActiveApp;
   std::atomic<bool> _useNintendoFaceLayout;
+  std::atomic<bool> _allowRemoteControlDevices;
+  std::atomic<int> _remotePlayPauseMode;
 }
 
 - (instancetype)init
@@ -114,6 +132,13 @@ void ClearHandlersOnController(GCController* _Nullable controller)
 #else
     _requireActiveApp.store(false, std::memory_order_relaxed);
 #endif
+#if TARGET_OS_TV
+    _allowRemoteControlDevices.store(true, std::memory_order_relaxed);
+#else
+    _allowRemoteControlDevices.store(false, std::memory_order_relaxed);
+#endif
+    _remotePlayPauseMode.store(static_cast<int>(RHFRemotePlayPauseModeABChord),
+                               std::memory_order_relaxed);
     _useNintendoFaceLayout.store(false, std::memory_order_relaxed);
   }
   return self;
@@ -129,15 +154,77 @@ void ClearHandlersOnController(GCController* _Nullable controller)
   _requireActiveApp.store(requireActiveApplication ? true : false, std::memory_order_relaxed);
 }
 
+- (BOOL)allowRemoteControlDevices
+{
+  return _allowRemoteControlDevices.load(std::memory_order_relaxed) ? YES : NO;
+}
+
+- (void)setAllowRemoteControlDevices:(BOOL)allowRemoteControlDevices
+{
+  const bool next = allowRemoteControlDevices ? true : false;
+  const bool prev = _allowRemoteControlDevices.exchange(next, std::memory_order_relaxed);
+  if (prev != next && self.observing)
+  {
+    if ([NSThread isMainThread])
+    {
+      [self reconcileControllers];
+    }
+    else
+    {
+      __weak RHFGameControllerBridge* weakSelf = self;
+      dispatch_async(dispatch_get_main_queue(), ^{
+        [weakSelf reconcileControllers];
+      });
+    }
+  }
+}
+
+- (RHFRemotePlayPauseMode)remotePlayPauseMode
+{
+  return static_cast<RHFRemotePlayPauseMode>(_remotePlayPauseMode.load(std::memory_order_relaxed));
+}
+
+- (void)setRemotePlayPauseMode:(RHFRemotePlayPauseMode)remotePlayPauseMode
+{
+  _remotePlayPauseMode.store(static_cast<int>(remotePlayPauseMode), std::memory_order_relaxed);
+  GCController* active = self.activeController;
+  if (active && IsRemoteControlDevice(active))
+  {
+    __weak RHFGameControllerBridge* weakSelf = self;
+    dispatch_async(_inputQueue, ^{
+      RHFGameControllerBridge* strongSelf = weakSelf;
+      if (strongSelf && strongSelf.activeController == active)
+        [strongSelf publishSampleForController:active];
+    });
+  }
+}
+
 - (BOOL)hasConnectedController
 {
   return self.activeController != nil;
 }
 
+- (BOOL)isUsingAppleTVRemote
+{
+  return self.connectedControllerFamily == RHFControllerFamilyAppleTVRemote;
+}
+
++ (BOOL)isRemoteControlController:(GCController*)controller
+{
+  return controller != nil && IsRemoteControlDevice(controller);
+}
+
 + (BOOL)isSupportedGamepadController:(GCController*)controller
 {
-  if (!controller || IsRemoteControlDevice(controller))
+  return [self isSupportedGamepadController:controller allowRemotes:NO];
+}
+
++ (BOOL)isSupportedGamepadController:(GCController*)controller allowRemotes:(BOOL)allowRemotes
+{
+  if (!controller)
     return NO;
+  if (IsRemoteControlDevice(controller))
+    return allowRemotes && controller.microGamepad != nil;
   return controller.extendedGamepad != nil || UsesSingleJoyConOrMicroProfile(controller);
 }
 
@@ -145,6 +232,9 @@ void ClearHandlersOnController(GCController* _Nullable controller)
 {
   if (!controller)
     return RHFControllerFamilyNone;
+
+  if (IsRemoteControlDevice(controller))
+    return RHFControllerFamilyAppleTVRemote;
 
   NSString* category = controller.productCategory;
   NSString* vendor = controller.vendorName;
@@ -179,6 +269,15 @@ void ClearHandlersOnController(GCController* _Nullable controller)
 {
   if (!controller)
     return @"";
+  if (IsRemoteControlDevice(controller))
+  {
+    if (HasDirectionalClickpad(controller) ||
+        [controller.productCategory isEqualToString:GCProductCategorySiriRemote2ndGen])
+      return @"Apple TV 遥控器（点按环）";
+    if ([controller.productCategory isEqualToString:GCProductCategoryControlCenterRemote])
+      return @"iPhone 控制中心遥控器";
+    return @"Apple TV 遥控器";
+  }
   if (controller.vendorName.length > 0)
     return controller.vendorName;
   if (controller.productCategory.length > 0)
@@ -191,6 +290,8 @@ void ClearHandlersOnController(GCController* _Nullable controller)
     return @"PlayStation Controller";
   case RHFControllerFamilySwitch:
     return @"Nintendo Switch Controller";
+  case RHFControllerFamilyAppleTVRemote:
+    return @"Apple TV 遥控器";
   default:
     return @"Game Controller";
   }
@@ -198,6 +299,15 @@ void ClearHandlersOnController(GCController* _Nullable controller)
 
 + (RHFWiiButtonMask)sampleMaskForController:(GCController*)controller
                        useNintendoFaceLayout:(BOOL)useNintendoFaceLayout
+{
+  return [self sampleMaskForController:controller
+                  useNintendoFaceLayout:useNintendoFaceLayout
+                    remotePlayPauseMode:RHFRemotePlayPauseModeABChord];
+}
+
++ (RHFWiiButtonMask)sampleMaskForController:(GCController*)controller
+                       useNintendoFaceLayout:(BOOL)useNintendoFaceLayout
+                         remotePlayPauseMode:(RHFRemotePlayPauseMode)remotePlayPauseMode
 {
   if (!controller)
     return RHFWiiButtonNone;
@@ -264,6 +374,71 @@ void ClearHandlersOnController(GCController* _Nullable controller)
   {
     GCPhysicalInputProfile* profile = controller.physicalInputProfile;
     RHFWiiButtonMask mask = RHFWiiButtonNone;
+
+    if (IsRemoteControlDevice(controller))
+    {
+      // Apple TV Siri Remote (2nd/3rd gen silver Clickpad & 1st gen / Control Center fallback):
+      // On 2nd/3rd gen remotes, micro.buttonA fires when pressing ANYWHERE on the clickpad
+      // including the outer directional ring. Use GCInputDirectionalCenterButton for Wii A
+      // and GCInputDirectionalCardinalDpad for physical outer-ring D-Pad clicks so directional
+      // clicks never accidentally trigger A and capacitive resting never causes D-Pad drift.
+      GCControllerButtonInput* centerBtn = nil;
+      GCControllerDirectionPad* cardinalDpad = nil;
+      if (@available(iOS 15.0, macOS 12.0, tvOS 15.0, *))
+      {
+        centerBtn = profile.buttons[GCInputDirectionalCenterButton];
+      }
+      if (@available(iOS 14.5, macOS 11.3, tvOS 14.5, *))
+      {
+        cardinalDpad = profile.dpads[GCInputDirectionalCardinalDpad];
+      }
+
+      if (centerBtn != nil)
+      {
+        if (centerBtn.pressed)
+          mask |= RHFWiiButtonA;
+      }
+      else if (micro.buttonA.pressed)
+      {
+        mask |= RHFWiiButtonA;
+      }
+
+      if (micro.buttonX.pressed)
+      {
+        if (remotePlayPauseMode == RHFRemotePlayPauseModeABChord)
+          mask |= (RHFWiiButtonA | RHFWiiButtonB);
+        else
+          mask |= RHFWiiButtonB;
+      }
+
+      if (cardinalDpad != nil)
+      {
+        if (cardinalDpad.up.pressed)
+          mask |= RHFWiiButtonDPadUp;
+        if (cardinalDpad.down.pressed)
+          mask |= RHFWiiButtonDPadDown;
+        if (cardinalDpad.left.pressed)
+          mask |= RHFWiiButtonDPadLeft;
+        if (cardinalDpad.right.pressed)
+          mask |= RHFWiiButtonDPadRight;
+      }
+      else
+      {
+        if (micro.dpad.up.pressed || micro.dpad.yAxis.value > kStickDeadzone)
+          mask |= RHFWiiButtonDPadUp;
+        if (micro.dpad.down.pressed || micro.dpad.yAxis.value < -kStickDeadzone)
+          mask |= RHFWiiButtonDPadDown;
+        if (micro.dpad.left.pressed || micro.dpad.xAxis.value < -kStickDeadzone)
+          mask |= RHFWiiButtonDPadLeft;
+        if (micro.dpad.right.pressed || micro.dpad.xAxis.value > kStickDeadzone)
+          mask |= RHFWiiButtonDPadRight;
+      }
+
+      // Note: Siri Remote Menu/Back (<) is delivered via micro.buttonMenu.pressedChangedHandler
+      // -> onRemoteMenuPressed so single-press (Wii +) and double-press (toggle Play/Pause mode)
+      // work reliably despite tvOS's brief Menu gesture-recognizer pulse.
+      return mask;
+    }
 
     if (micro.buttonA.pressed)
       mask |= RHFWiiButtonA;
@@ -431,33 +606,62 @@ void ClearHandlersOnController(GCController* _Nullable controller)
 
 - (nullable GCController*)selectPrimaryController
 {
-  // 1P-only selection: prefer the most recently interacted gamepad (GCController.current)
-  // if it is a supported controller; otherwise prefer an extended gamepad over a micro gamepad.
+  const BOOL allowRemotes = _allowRemoteControlDevices.load(std::memory_order_relaxed) ? YES : NO;
+
+  // 1P-only selection priority:
+  // 1. Extended gamepad (Xbox / PS5 / Switch Pro / Joy-Con L+R), preferring GCController.current
+  // 2. Non-remote micro gamepad (single sideways Switch Joy-Con)
+  // 3. (tvOS) Physical Siri Remote with directional clickpad (2nd/3rd gen)
+  // 4. (tvOS) Any other Apple TV Remote (1st gen / Control Center)
   GCController* current = [GCController current];
-  if (current && [RHFGameControllerBridge isSupportedGamepadController:current] &&
+  if (current &&
+      [RHFGameControllerBridge isSupportedGamepadController:current allowRemotes:NO] &&
       current.extendedGamepad != nil)
     return current;
 
   GCController* firstExtended = nil;
-  GCController* firstMicro = nil;
+  GCController* firstGamepadMicro = nil;
+  GCController* firstClickpadRemote = nil;
+  GCController* firstOtherRemote = nil;
   for (GCController* c in [GCController controllers])
   {
-    if (![RHFGameControllerBridge isSupportedGamepadController:c])
+    if (![RHFGameControllerBridge isSupportedGamepadController:c allowRemotes:allowRemotes])
       continue;
     if (c.extendedGamepad)
     {
       firstExtended = c;
       break;
     }
-    if (!firstMicro)
-      firstMicro = c;
+    if (!IsRemoteControlDevice(c))
+    {
+      if (!firstGamepadMicro)
+        firstGamepadMicro = c;
+    }
+    else if (HasDirectionalClickpad(c) ||
+             [c.productCategory isEqualToString:GCProductCategorySiriRemote2ndGen])
+    {
+      if (!firstClickpadRemote)
+        firstClickpadRemote = c;
+    }
+    else if (!firstOtherRemote)
+    {
+      firstOtherRemote = c;
+    }
   }
 
   if (firstExtended)
     return firstExtended;
-  if (current && [RHFGameControllerBridge isSupportedGamepadController:current])
+  if (current &&
+      [RHFGameControllerBridge isSupportedGamepadController:current allowRemotes:NO])
     return current;
-  return firstMicro;
+  if (firstGamepadMicro)
+    return firstGamepadMicro;
+  if (firstClickpadRemote)
+    return firstClickpadRemote;
+  if (current &&
+      [RHFGameControllerBridge isSupportedGamepadController:current allowRemotes:allowRemotes])
+    return current;
+  return firstOtherRemote;
 }
 
 - (void)reconcileControllers
@@ -502,11 +706,38 @@ void ClearHandlersOnController(GCController* _Nullable controller)
     }
     else if (GCMicroGamepad* micro = candidate.microGamepad)
     {
-      DisableSystemGestureDelay(candidate.physicalInputProfile.buttons[GCInputButtonOptions]);
-      DisableSystemGestureDelay(candidate.physicalInputProfile.buttons[GCInputButtonHome]);
+      const BOOL isRemote = IsRemoteControlDevice(candidate);
+      if (isRemote)
+      {
+        DisableSystemGestureDelay(micro.buttonX);
+        if (!HasDirectionalClickpad(candidate))
+        {
+          micro.reportsAbsoluteDpadValues = YES;
+          micro.allowsRotation = NO;
+        }
+        micro.buttonMenu.pressedChangedHandler =
+            ^(GCControllerButtonInput* button, float value, BOOL pressed) {
+              (void)button;
+              (void)value;
+              if (!pressed)
+                return;
+              RHFGameControllerBridge* strongSelf = weakSelf;
+              if (!strongSelf)
+                return;
+              void (^menuCallback)(void) = strongSelf.onRemoteMenuPressed;
+              if (menuCallback)
+                menuCallback();
+            };
+      }
+      else
+      {
+        DisableSystemGestureDelay(candidate.physicalInputProfile.buttons[GCInputButtonOptions]);
+        DisableSystemGestureDelay(candidate.physicalInputProfile.buttons[GCInputButtonHome]);
+      }
 
       // Single Joy-Con reports stick/A/X/Menu via microGamepad and B/Y/SL/SR via
-      // physicalInputProfile; attach handlers to both so no press is missed.
+      // physicalInputProfile; Siri Remote 2nd/3rd gen reports CenterButton and CardinalDpad
+      // via physicalInputProfile. Attach handlers to both so no press is missed.
       micro.valueChangedHandler = ^(GCMicroGamepad* gamepad, GCControllerElement* element) {
         (void)gamepad;
         (void)element;
@@ -567,9 +798,12 @@ void ClearHandlersOnController(GCController* _Nullable controller)
   }
 
   const BOOL nintendoLayout = _useNintendoFaceLayout.load(std::memory_order_relaxed);
+  const RHFRemotePlayPauseMode remoteMode =
+      static_cast<RHFRemotePlayPauseMode>(_remotePlayPauseMode.load(std::memory_order_relaxed));
   const RHFWiiButtonMask mask =
       [RHFGameControllerBridge sampleMaskForController:controller
-                                 useNintendoFaceLayout:nintendoLayout];
+                                 useNintendoFaceLayout:nintendoLayout
+                                   remotePlayPauseMode:remoteMode];
   if (self.onControllerMaskChanged)
     self.onControllerMaskChanged(mask);
 }

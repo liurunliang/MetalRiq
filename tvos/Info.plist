@@ -45,10 +45,16 @@
 			<key>ProfileName</key>
 			<string>MicroGamepad</string>
 		</dict>
+		<dict>
+			<key>ProfileName</key>
+			<string>DirectionalGamepad</string>
+		</dict>
 	</array>
 	<key>GCSupportsControllerUserInteraction</key>
 	<true/>
 	<key>GCSupportsGameMode</key>
+	<true/>
+	<key>GCSupportsMultipleMicroGamepads</key>
 	<true/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>

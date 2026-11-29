@@ -29,6 +29,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)attachRuntime:(moderngekko::Runtime* _Nullable)runtime;
 - (void)setTouchMask:(RHFWiiButtonMask)mask;
 - (void)setControllerMask:(RHFWiiButtonMask)mask;
+- (void)pulseButtons:(RHFWiiButtonMask)mask durationMs:(uint32_t)durationMs;
 - (void)clearControllerInputsImmediately;
 - (void)clearAllTransientInputs;
 

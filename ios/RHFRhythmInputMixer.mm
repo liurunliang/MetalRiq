@@ -39,9 +39,11 @@ constexpr auto kMinTapPulseDuration = std::chrono::milliseconds(18);
   moderngekko::Runtime* _runtime;
   RHFWiiButtonMask _touchMask;
   RHFWiiButtonMask _controllerMask;
+  RHFWiiButtonMask _pulseMask;
   RHFWiiButtonMask _lastAppliedMask;
   std::array<std::chrono::steady_clock::time_point, 11> _pressTimestamps;
   std::array<bool, 11> _releasePending;
+  std::array<uint64_t, 11> _pulseGenerations;
   dispatch_queue_t _latchQueue;
 }
 
@@ -53,8 +55,10 @@ constexpr auto kMinTapPulseDuration = std::chrono::milliseconds(18);
     _runtime = nullptr;
     _touchMask = RHFWiiButtonNone;
     _controllerMask = RHFWiiButtonNone;
+    _pulseMask = RHFWiiButtonNone;
     _lastAppliedMask = RHFWiiButtonNone;
     _releasePending.fill(false);
+    _pulseGenerations.fill(0);
     dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
         DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
     _latchQueue = dispatch_queue_create("dev.rhf.input.latch", attr);
@@ -85,6 +89,45 @@ constexpr auto kMinTapPulseDuration = std::chrono::milliseconds(18);
   [self applyCurrentStateLocked:NO];
 }
 
+- (void)pulseButtons:(RHFWiiButtonMask)mask durationMs:(uint32_t)durationMs
+{
+  if (mask == RHFWiiButtonNone)
+    return;
+
+  std::array<uint64_t, 11> capturedGenerations{};
+  {
+    std::lock_guard lock(_mutex);
+    _pulseMask |= mask;
+    for (size_t i = 0; i < kButtonMappings.size(); ++i)
+    {
+      if ((mask & kButtonMappings[i].mask) != 0)
+        capturedGenerations[i] = ++_pulseGenerations[i];
+    }
+    [self applyCurrentStateLocked:NO];
+  }
+
+  const int64_t delayNs = static_cast<int64_t>(durationMs > 0 ? durationMs : 18) * NSEC_PER_MSEC;
+  __weak RHFRhythmInputMixer* weakSelf = self;
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delayNs), _latchQueue, ^{
+    RHFRhythmInputMixer* strongSelf = weakSelf;
+    if (!strongSelf)
+      return;
+    std::lock_guard innerLock(strongSelf->_mutex);
+    bool changed = false;
+    for (size_t i = 0; i < kButtonMappings.size(); ++i)
+    {
+      const auto& m = kButtonMappings[i];
+      if ((mask & m.mask) != 0 && strongSelf->_pulseGenerations[i] == capturedGenerations[i])
+      {
+        strongSelf->_pulseMask &= ~m.mask;
+        changed = true;
+      }
+    }
+    if (changed)
+      [strongSelf applyCurrentStateLocked:NO];
+  });
+}
+
 - (void)clearControllerInputsImmediately
 {
   std::lock_guard lock(_mutex);
@@ -92,16 +135,17 @@ constexpr auto kMinTapPulseDuration = std::chrono::milliseconds(18);
   if (!_runtime)
   {
     _releasePending.fill(false);
-    _lastAppliedMask = _touchMask;
+    _lastAppliedMask = _touchMask | _pulseMask;
     return;
   }
 
+  const RHFWiiButtonMask otherSources = _touchMask | _pulseMask;
   for (size_t i = 0; i < kButtonMappings.size(); ++i)
   {
     const auto& m = kButtonMappings[i];
-    const bool stillHeldByTouch = (_touchMask & m.mask) != 0;
+    const bool stillHeldByOther = (otherSources & m.mask) != 0;
     const bool wasPressed = (_lastAppliedMask & m.mask) != 0;
-    if (!stillHeldByTouch && (wasPressed || _releasePending[i]))
+    if (!stillHeldByOther && (wasPressed || _releasePending[i]))
     {
       _releasePending[i] = false;
       _runtime->SetWiiControlState(0, m.control, 0.0);
@@ -115,6 +159,9 @@ constexpr auto kMinTapPulseDuration = std::chrono::milliseconds(18);
   std::lock_guard lock(_mutex);
   _touchMask = RHFWiiButtonNone;
   _controllerMask = RHFWiiButtonNone;
+  _pulseMask = RHFWiiButtonNone;
+  for (auto& gen : _pulseGenerations)
+    ++gen;
   _releasePending.fill(false);
   if (_runtime)
   {
@@ -130,7 +177,7 @@ constexpr auto kMinTapPulseDuration = std::chrono::milliseconds(18);
     return;
 
   const auto now = std::chrono::steady_clock::now();
-  const RHFWiiButtonMask desired = _touchMask | _controllerMask;
+  const RHFWiiButtonMask desired = _touchMask | _controllerMask | _pulseMask;
 
   for (size_t i = 0; i < kButtonMappings.size(); ++i)
   {
@@ -175,7 +222,8 @@ constexpr auto kMinTapPulseDuration = std::chrono::milliseconds(18);
           std::lock_guard innerLock(strongSelf->_mutex);
           if (!strongSelf->_releasePending[i])
             return;
-          const RHFWiiButtonMask latest = strongSelf->_touchMask | strongSelf->_controllerMask;
+          const RHFWiiButtonMask latest =
+              strongSelf->_touchMask | strongSelf->_controllerMask | strongSelf->_pulseMask;
           if ((latest & m.mask) == 0)
           {
             strongSelf->_releasePending[i] = false;

@@ -207,6 +207,7 @@ elseif(RHF_TVOS)
   set(RHF_SHARED_APPLE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ios")
   set(RHF_TVOS_ASSETS "${CMAKE_CURRENT_BINARY_DIR}/Assets.xcassets")
   set(RHF_TVOS_TOPSHELF_DIR "${CMAKE_CURRENT_BINARY_DIR}/TopShelfAssets")
+  set(RHF_TVOS_SETTINGS_BUNDLE "${RHF_TVOS_DIR}/Settings.bundle")
   set(RHF_TVOS_PRIVACY "${RHF_SHARED_APPLE_DIR}/PrivacyInfo.xcprivacy")
 
   set(_rhf_tvos_logo_args
@@ -249,6 +250,7 @@ elseif(RHF_TVOS)
     "${RHF_SHARED_APPLE_DIR}/RHFSaveUnlocker.h"
     "${RHF_SHARED_APPLE_DIR}/RHFSaveUnlocker.mm"
     "${RHF_TVOS_ASSETS}"
+    "${RHF_TVOS_SETTINGS_BUNDLE}"
     "${RHF_TVOS_PRIVACY}"
   )
 
@@ -283,6 +285,7 @@ elseif(RHF_TVOS)
 
   set_source_files_properties(
     "${RHF_TVOS_ASSETS}"
+    "${RHF_TVOS_SETTINGS_BUNDLE}"
     "${RHF_TVOS_PRIVACY}"
     PROPERTIES MACOSX_PACKAGE_LOCATION Resources
   )

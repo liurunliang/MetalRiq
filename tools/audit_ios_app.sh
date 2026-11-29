@@ -115,6 +115,12 @@ else
   exit 1
 fi
 if [[ "${MODE}" == "tvos" || "${MODE}" == "tvos-simulator" ]]; then
+  if [[ -f "${APP_BUNDLE}/Settings.bundle/Root.plist" ]]; then
+    plutil -lint "${APP_BUNDLE}/Settings.bundle/Root.plist" >/dev/null
+  else
+    echo "FAIL: Settings.bundle/Root.plist missing from tvOS app bundle" >&2
+    exit 1
+  fi
   TOPSHELF_EXT="${APP_BUNDLE}/PlugIns/RHFTopShelfExtension.appex"
   if [[ -d "${TOPSHELF_EXT}" ]]; then
     EXT_BIN="${TOPSHELF_EXT}/RHFTopShelfExtension"

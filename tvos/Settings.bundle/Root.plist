@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PreferenceSpecifiers</key>
+	<array>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>Apple TV 遥控器</string>
+			<key>FooterText</key>
+			<string>3 代 / 2 代点按环遥控器：中心圆键 = A · 外环方向 = 十字键 · 播放/暂停 (▶⏸) = A+B 或 B · 返回键 (&lt;) = 加键 (+)，连按两下返回键 = 减键 (-)。连接 Xbox / PS5 / Switch 蓝牙手柄时自动优先使用手柄。</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSMultiValueSpecifier</string>
+			<key>Title</key>
+			<string>播放/暂停 键 (▶⏸)</string>
+			<key>Key</key>
+			<string>rhf.tvos.settings.remotePlayPauseMode</string>
+			<key>DefaultValue</key>
+			<string>ab</string>
+			<key>Titles</key>
+			<array>
+				<string>一键 A + B 齐按（默认）</string>
+				<string>独立 B 键（中心 + ▶⏸ = A+B）</string>
+			</array>
+			<key>Values</key>
+			<array>
+				<string>ab</string>
+				<string>b</string>
+			</array>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>调试与存档工具</string>
+			<key>FooterText</key>
+			<string>选择存档操作或开启重启后，切换回游戏会自动执行并恢复为默认状态。解锁存档前请先进入一次游戏标题画面创建存档。</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSMultiValueSpecifier</string>
+			<key>Title</key>
+			<string>存档操作</string>
+			<key>Key</key>
+			<string>rhf.tvos.settings.pendingSaveAction</string>
+			<key>DefaultValue</key>
+			<string>none</string>
+			<key>Titles</key>
+			<array>
+				<string>无操作</string>
+				<string>解锁全关卡（50 1P + 8 2P，保留 0 金牌）</string>
+				<string>解锁全金牌（含玩具 / 无尽 / GBA）</string>
+				<string>解锁 100% 全完美</string>
+				<string>恢复原始存档备份</string>
+			</array>
+			<key>Values</key>
+			<array>
+				<string>none</string>
+				<string>stages</string>
+				<string>medals</string>
+				<string>perfect</string>
+				<string>restore</string>
+			</array>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSToggleSwitchSpecifier</string>
+			<key>Title</key>
+			<string>返回游戏时重启</string>
+			<key>Key</key>
+			<string>rhf.tvos.settings.pendingRestart</string>
+			<key>DefaultValue</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSGroupSpecifier</string>
+			<key>Title</key>
+			<string>运行状态（调试）</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTitleValueSpecifier</string>
+			<key>Title</key>
+			<string>最近帧率</string>
+			<key>Key</key>
+			<string>rhf.tvos.status.fps</string>
+			<key>DefaultValue</key>
+			<string>尚未运行</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTitleValueSpecifier</string>
+			<key>Title</key>
+			<string>当前控制器</string>
+			<key>Key</key>
+			<string>rhf.tvos.status.controller</string>
+			<key>DefaultValue</key>
+			<string>尚未运行</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTitleValueSpecifier</string>
+			<key>Title</key>
+			<string>音频路由</string>
+			<key>Key</key>
+			<string>rhf.tvos.status.audio</string>
+			<key>DefaultValue</key>
+			<string>尚未运行</string>
+		</dict>
+		<dict>
+			<key>Type</key>
+			<string>PSTitleValueSpecifier</string>
+			<key>Title</key>
+			<string>存档状态</string>
+			<key>Key</key>
+			<string>rhf.tvos.status.save</string>
+			<key>DefaultValue</key>
+			<string>尚未检测到存档</string>
+		</dict>
+	</array>
+</dict>
+</plist>
