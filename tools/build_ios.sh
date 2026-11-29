@@ -13,6 +13,8 @@ MODE="device"
 TEAM_ID=""
 BUNDLE_ID="dev.rhythmheavenwiiport.app"
 BUNDLE_GAME_DATA=""
+DUMP_DIR=""
+PLACEHOLDER_LOGO=0
 CLEAN=0
 RECONFIGURE=0
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
@@ -30,10 +32,12 @@ while [[ $# -gt 0 ]]; do
         BUNDLE_GAME_DATA="${ROOT_DIR}/extracted/SOMJ01"; shift
       fi
       ;;
+    --dump-dir) DUMP_DIR="$2"; shift 2 ;;
+    --placeholder-logo) PLACEHOLDER_LOGO=1; shift ;;
     --reconfigure) RECONFIGURE=1; shift ;;
     --clean) CLEAN=1; shift ;;
     -h|--help)
-      echo "usage: $0 [--device|--simulator] [--team <TEAM_ID>] [--bundle-id <id>] [--bundle-game-data [extracted-dir]] [--reconfigure] [--clean]"
+      echo "usage: $0 [--device|--simulator] [--team <TEAM_ID>] [--bundle-id <id>] [--bundle-game-data [extracted-dir]] [--dump-dir <extracted-dir>] [--placeholder-logo] [--reconfigure] [--clean]"
       exit 0
       ;;
     *)
@@ -42,6 +46,12 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+LOGO_DUMP_DIR="${DUMP_DIR:-${BUNDLE_GAME_DATA:-${ROOT_DIR}/extracted/SOMJ01}}"
+USE_DUMP_LOGO="ON"
+if [[ "${PLACEHOLDER_LOGO}" -eq 1 ]]; then
+  USE_DUMP_LOGO="OFF"
+fi
 
 if [[ "${MODE}" == "device" ]]; then
   SDK="iphoneos"
@@ -58,7 +68,24 @@ if [[ "${CLEAN}" -eq 1 ]]; then
 fi
 mkdir -p "${BUILD_DIR}/DerivedData"
 
-if [[ ! -d "${BUILD_DIR}/RhythmHeavenWiiPort.xcodeproj" || "${RECONFIGURE}" -eq 1 ]]; then
+echo "=== Preparing iOS AppIcon Assets.xcassets ==="
+LOGO_ARGS=(
+  --platform ios
+  --dump-dir "${LOGO_DUMP_DIR}"
+  --ios-assets "${BUILD_DIR}/Assets.xcassets"
+  --stamp "${BUILD_DIR}/.rhf-logo-stamp.json"
+)
+if [[ "${PLACEHOLDER_LOGO}" -eq 1 ]]; then
+  LOGO_ARGS+=(--placeholder)
+fi
+python3 "${ROOT_DIR}/tools/extract_logo.py" "${LOGO_ARGS[@]}"
+
+if [[ -f "${BUILD_DIR}/CMakeCache.txt" ]] && ! grep -q '^RHF_USE_DUMP_LOGO:' "${BUILD_DIR}/CMakeCache.txt"; then
+  echo "=== Stale Xcode project detected (missing build-local Assets.xcassets); reconfiguring ==="
+  RECONFIGURE=1
+fi
+
+if [[ ! -d "${BUILD_DIR}/RhythmHeavenWiiPort.xcodeproj" || ! -f "${BUILD_DIR}/CMakeCache.txt" || "${RECONFIGURE}" -eq 1 ]]; then
   echo "=== Configuring iOS (${MODE} / ${SDK}) with DEVELOPER_DIR=${DEVELOPER_DIR} ==="
   # Clear any partial/poisoned CMake cache before configuring so Release flags are never left empty.
   rm -rf "${BUILD_DIR}/CMakeCache.txt" "${BUILD_DIR}/CMakeFiles"
@@ -72,7 +99,9 @@ if [[ ! -d "${BUILD_DIR}/RhythmHeavenWiiPort.xcodeproj" || "${RECONFIGURE}" -eq 
     -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG" \
     -DCMAKE_OBJC_FLAGS_RELEASE="-O3 -DNDEBUG" \
     -DCMAKE_OBJCXX_FLAGS_RELEASE="-O3 -DNDEBUG" \
-    -DRHF_IOS_BUNDLE_ID="${BUNDLE_ID}"
+    -DRHF_IOS_BUNDLE_ID="${BUNDLE_ID}" \
+    -DRHF_DUMP_DIR="${LOGO_DUMP_DIR}" \
+    -DRHF_USE_DUMP_LOGO="${USE_DUMP_LOGO}"
 elif [[ -f "${BUILD_DIR}/CMakeFiles/RhythmHeavenWiiPort.dir/Info.plist" ]]; then
   cp "${ROOT_DIR}/ios/Info.plist" "${BUILD_DIR}/CMakeFiles/RhythmHeavenWiiPort.dir/Info.plist"
 fi

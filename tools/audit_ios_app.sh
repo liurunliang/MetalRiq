@@ -114,6 +114,31 @@ else
   echo "FAIL: PrivacyInfo.xcprivacy missing from app bundle" >&2
   exit 1
 fi
+if [[ "${MODE}" == "tvos" || "${MODE}" == "tvos-simulator" ]]; then
+  TOPSHELF_EXT="${APP_BUNDLE}/PlugIns/RHFTopShelfExtension.appex"
+  if [[ -d "${TOPSHELF_EXT}" ]]; then
+    EXT_BIN="${TOPSHELF_EXT}/RHFTopShelfExtension"
+    if [[ ! -x "${EXT_BIN}" ]]; then
+      echo "FAIL: RHFTopShelfExtension executable missing at ${EXT_BIN}" >&2
+      exit 1
+    fi
+    plutil -lint "${TOPSHELF_EXT}/Info.plist" >/dev/null
+    if [[ -f "${TOPSHELF_EXT}/PrivacyInfo.xcprivacy" ]]; then
+      plutil -lint "${TOPSHELF_EXT}/PrivacyInfo.xcprivacy" >/dev/null
+    fi
+    if [[ ! -f "${TOPSHELF_EXT}/TopShelfHero-1x.png" || ! -f "${TOPSHELF_EXT}/TopShelfHero-2x.png" ]]; then
+      echo "FAIL: TopShelfHero-{1x,2x}.png missing from ${TOPSHELF_EXT}" >&2
+      exit 1
+    fi
+    ext_vtool="$(xcrun vtool -show-build "${EXT_BIN}")"
+    if ! echo "${ext_vtool}" | grep -q "platform ${expected_platform}"; then
+      echo "FAIL: unexpected RHFTopShelfExtension Mach-O platform:" >&2
+      echo "${ext_vtool}" >&2
+      exit 1
+    fi
+    echo "  OK: embedded PlugIns/RHFTopShelfExtension.appex verified (${expected_platform}, 1x+2x 16:9 hero)"
+  fi
+fi
 if [[ ! -f "${APP_BUNDLE}/Sys/GameSettings/SOM.ini" ]]; then
   echo "FAIL: Sys/GameSettings/SOM.ini missing from app bundle" >&2
   exit 1

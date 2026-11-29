@@ -28,11 +28,12 @@ Zero-JIT native Apple Silicon static recompilation port of **みんなのリズ�
 ├── src/                     # macOS host entrypoint, Cocoa BYOD bridge, controller host
 ├── macos/                   # macOS Info.plist
 ├── ios/                     # iOS/iPadOS UIKit host, touch overlay, audio, disc importer, save unlocker
-├── tvos/                    # tvOS host, persistent save sync, brand assets
+├── tvos/                    # tvOS host, persistent save sync, brand assets, full-screen TopShelfExtension
 ├── patches/                 # Patches against pinned ModernGekko, RecompCore (Dolphin), and curl
 ├── tools/
 │   ├── setup_deps.sh        # Clone pinned upstream dependencies into refs/ and apply patches
 │   ├── extract_rvz.py       # Pure-Python Wii DATA partition extractor for .rvz images
+│   ├── extract_logo.py      # Build-time logo, tvOS 3D parallax icon & Top Shelf extractor from local dump
 │   ├── unlock_save.py       # CLI save editor/unlocker for Riq.dat (with automatic backup)
 │   ├── build_macos_app.sh   # Build & package macOS RhythmHeavenWiiPort.app
 │   ├── build_ios.sh         # Build & package iOS RhythmHeavenWiiPort.app / .ipa
@@ -78,6 +79,8 @@ cmake --build build/moderngekko --target moderngekko-port
 
 ### 4. Build for macOS, iOS, or tvOS
 
+When `extracted/SOMJ01` is present locally, all three build scripts automatically extract and compose the official game logo, macOS `.icns`, iOS `AppIcon`, tvOS 3-layer parallax icons, static `@1x`/`@2x` Top Shelf banners, and 16:9 full-screen `TVTopShelfExtension` hero artwork into gitignored `build/` directories. Pass `--placeholder-logo` to force clean-room placeholder icons for public BYOD distribution.
+
 - **macOS `.app` bundle** (BYOD by default; pass `--bundle-game-data` for personal self-contained use):
   ```bash
   ./tools/build_macos_app.sh
@@ -87,7 +90,7 @@ cmake --build build/moderngekko --target moderngekko-port
   ./tools/build_ios.sh
   ./tools/audit_ios_app.sh build/ios-device/Release-iphoneos/RhythmHeavenWiiPort.app device
   ```
-- **tvOS `.app` / `.ipa`** (pass `--no-bundle-game-data` for a clean BYOD bundle, `--team <TEAM_ID>` to sign):
+- **tvOS `.app` / `.ipa`** (includes 16:9 full-screen `RHFTopShelfExtension.appex` by default; pass `--no-topshelf-ext` to omit the extension for single-bundle-ID sideloading, `--no-bundle-game-data` for a clean BYOD bundle, `--team <TEAM_ID>` to sign):
   ```bash
   ./tools/build_tvos.sh
   ./tools/audit_ios_app.sh build/tvos-device/Release-appletvos/RhythmHeavenWiiPort.app tvos --allow-bundled-game-data

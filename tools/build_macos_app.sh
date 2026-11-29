@@ -6,6 +6,8 @@ BUILD_DIR="${ROOT_DIR}/build/standalone"
 OUT_DIR="${ROOT_DIR}/build/macos"
 APP_BUNDLE="${OUT_DIR}/RhythmHeavenWiiPort.app"
 BUNDLE_GAME_DATA=""
+DUMP_DIR=""
+PLACEHOLDER_LOGO=0
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
 
 while [[ $# -gt 0 ]]; do
@@ -17,8 +19,10 @@ while [[ $# -gt 0 ]]; do
         BUNDLE_GAME_DATA="${ROOT_DIR}/extracted/SOMJ01"; shift
       fi
       ;;
+    --dump-dir) DUMP_DIR="$2"; shift 2 ;;
+    --placeholder-logo) PLACEHOLDER_LOGO=1; shift ;;
     -h|--help)
-      echo "usage: $0 [--bundle-game-data [extracted-dir]]"
+      echo "usage: $0 [--bundle-game-data [extracted-dir]] [--dump-dir <extracted-dir>] [--placeholder-logo]"
       exit 0
       ;;
     *)
@@ -27,6 +31,8 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+LOGO_DUMP_DIR="${DUMP_DIR:-${BUNDLE_GAME_DATA:-${ROOT_DIR}/extracted/SOMJ01}}"
 
 echo "=== Building macOS Zero-JIT single binary ==="
 if [[ ! -f "${BUILD_DIR}/build.ninja" ]]; then
@@ -43,56 +49,16 @@ fi
 echo "=== Generating macOS AppIcon.icns ==="
 mkdir -p "${OUT_DIR}"
 ICNS_PATH="${OUT_DIR}/AppIcon.icns"
-python3 - "${ICNS_PATH}" <<'PYEOF'
-import math, struct, sys, zlib
-
-def make_png(size):
-    raw = bytearray()
-    cx = cy = size / 2.0
-    for y in range(size):
-        raw.append(0)
-        for x in range(size):
-            dx, dy = (x - cx) / size, (y - cy) / size
-            r = math.hypot(dx, dy)
-            # macOS squircle-like rounded mask
-            ax, ay = abs(dx) * 2.0, abs(dy) * 2.0
-            in_icon = (ax ** 5 + ay ** 5) <= (0.86 ** 5)
-            if not in_icon:
-                raw.extend((0, 0, 0, 0))
-                continue
-            t = min(1.0, max(0.0, (x + y) / (2.0 * size)))
-            R = int(238 * (1 - 0.35 * t) + 250 * 0.35 * t)
-            G = int(68 * (1 - t) + 178 * t)
-            B = int(78 * (1 - t) + 46 * t)
-            if 0.21 < r < 0.27 or r < 0.12:
-                R, G, B = 255, 250, 244
-            raw.extend((R, G, B, 255))
-    def chunk(tag, data):
-        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
-    png = b"\x89PNG\r\n\x1a\n"
-    png += chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0))
-    png += chunk(b"IDAT", zlib.compress(bytes(raw), 6))
-    png += chunk(b"IEND", b"")
-    return png
-
-entries = [
-    (b"ic07", 128),
-    (b"ic08", 256),
-    (b"ic09", 512),
-    (b"ic10", 1024),
-]
-body = bytearray()
-for ostype, sz in entries:
-    png = make_png(sz)
-    body.extend(ostype)
-    body.extend(struct.pack(">I", 8 + len(png)))
-    body.extend(png)
-
-icns = b"icns" + struct.pack(">I", 8 + len(body)) + bytes(body)
-with open(sys.argv[1], "wb") as f:
-    f.write(icns)
-print(f"Generated {sys.argv[1]} ({len(icns)} bytes)")
-PYEOF
+LOGO_ARGS=(
+  --platform macos
+  --dump-dir "${LOGO_DUMP_DIR}"
+  --macos-icns "${ICNS_PATH}"
+  --stamp "${OUT_DIR}/.rhf-logo-stamp.json"
+)
+if [[ "${PLACEHOLDER_LOGO}" -eq 1 ]]; then
+  LOGO_ARGS+=(--placeholder)
+fi
+python3 "${ROOT_DIR}/tools/extract_logo.py" "${LOGO_ARGS[@]}"
 
 echo "=== Assembling ${APP_BUNDLE} ==="
 PRESERVE_GAMEDATA=""

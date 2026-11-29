@@ -53,6 +53,7 @@ build/
 refs/
 DerivedData/
 *.app/
+*.appex/
 *.ipa
 *.xcarchive
 *.xcodeproj/

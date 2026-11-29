@@ -52,10 +52,13 @@ endif()
 
 set(RHF_GAME_ID "SOMJ01" CACHE STRING "Target Wii Disc ID")
 set(RHF_GENERATED_DIR "" CACHE PATH "DolRecomp generated/ directory (generated.h, generated_smc.txt, main.dol, chunks/)")
+set(RHF_DUMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/extracted/${RHF_GAME_ID}" CACHE PATH "Extracted SOMJ01 Wii dump directory for build-time logo extraction")
+option(RHF_USE_DUMP_LOGO "Extract official logo & Top Shelf artwork from local SOMJ01 dump into build/" ON)
 set(RHF_IOS_BUNDLE_ID "dev.rhythmheavenwiiport.app" CACHE STRING "iOS CFBundleIdentifier")
 set(RHF_IOS_DEPLOYMENT_TARGET "16.0" CACHE STRING "Minimum iOS deployment target")
 set(RHF_TVOS_BUNDLE_ID "dev.rhythmheavenwiiport.tvos" CACHE STRING "tvOS CFBundleIdentifier")
 set(RHF_TVOS_DEPLOYMENT_TARGET "16.0" CACHE STRING "Minimum tvOS deployment target")
+option(RHF_TVOS_ENABLE_TOPSHELF_EXTENSION "Build and embed tvOS full-screen TVTopShelfExtension (.appex)" ON)
 
 if(NOT RHF_GENERATED_DIR)
   file(GLOB _rhf_gen_candidates LIST_DIRECTORIES true
@@ -90,8 +93,26 @@ add_subdirectory(refs/ModernGekko/vendor/dolphin/module-template "${CMAKE_CURREN
 
 if(IOS)
   set(RHF_IOS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ios")
-  set(RHF_IOS_ASSETS "${RHF_IOS_DIR}/Assets.xcassets")
+  set(RHF_IOS_ASSETS "${CMAKE_CURRENT_BINARY_DIR}/Assets.xcassets")
   set(RHF_IOS_PRIVACY "${RHF_IOS_DIR}/PrivacyInfo.xcprivacy")
+
+  set(_rhf_ios_logo_args
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/extract_logo.py"
+    --platform ios
+    --dump-dir "${RHF_DUMP_DIR}"
+    --ios-assets "${RHF_IOS_ASSETS}"
+    --stamp "${CMAKE_CURRENT_BINARY_DIR}/.rhf-logo-stamp.json"
+  )
+  if(NOT RHF_USE_DUMP_LOGO)
+    list(APPEND _rhf_ios_logo_args --placeholder)
+  endif()
+  execute_process(
+    COMMAND python3 ${_rhf_ios_logo_args}
+    RESULT_VARIABLE _rhf_ios_logo_rc
+  )
+  if(NOT _rhf_ios_logo_rc EQUAL 0)
+    message(FATAL_ERROR "tools/extract_logo.py failed for iOS (exit ${_rhf_ios_logo_rc})")
+  endif()
 
   add_executable(RhythmHeavenWiiPort MACOSX_BUNDLE
     "${RHF_IOS_DIR}/main.mm"
@@ -184,8 +205,28 @@ if(IOS)
 elseif(RHF_TVOS)
   set(RHF_TVOS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/tvos")
   set(RHF_SHARED_APPLE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ios")
-  set(RHF_TVOS_ASSETS "${RHF_TVOS_DIR}/Assets.xcassets")
+  set(RHF_TVOS_ASSETS "${CMAKE_CURRENT_BINARY_DIR}/Assets.xcassets")
+  set(RHF_TVOS_TOPSHELF_DIR "${CMAKE_CURRENT_BINARY_DIR}/TopShelfAssets")
   set(RHF_TVOS_PRIVACY "${RHF_SHARED_APPLE_DIR}/PrivacyInfo.xcprivacy")
+
+  set(_rhf_tvos_logo_args
+    "${CMAKE_CURRENT_SOURCE_DIR}/tools/extract_logo.py"
+    --platform tvos
+    --dump-dir "${RHF_DUMP_DIR}"
+    --tvos-assets "${RHF_TVOS_ASSETS}"
+    --tvos-topshelf-dir "${RHF_TVOS_TOPSHELF_DIR}"
+    --stamp "${CMAKE_CURRENT_BINARY_DIR}/.rhf-logo-stamp.json"
+  )
+  if(NOT RHF_USE_DUMP_LOGO)
+    list(APPEND _rhf_tvos_logo_args --placeholder)
+  endif()
+  execute_process(
+    COMMAND python3 ${_rhf_tvos_logo_args}
+    RESULT_VARIABLE _rhf_tvos_logo_rc
+  )
+  if(NOT _rhf_tvos_logo_rc EQUAL 0)
+    message(FATAL_ERROR "tools/extract_logo.py failed for tvOS (exit ${_rhf_tvos_logo_rc})")
+  endif()
 
   add_executable(RhythmHeavenWiiPort MACOSX_BUNDLE
     "${RHF_TVOS_DIR}/main.mm"
@@ -270,6 +311,71 @@ elseif(RHF_TVOS)
             "$<TARGET_BUNDLE_CONTENT_DIR:RhythmHeavenWiiPort>/Sys"
     COMMENT "Copying Dolphin Sys data into tvOS app bundle"
   )
+
+  if(RHF_TVOS_ENABLE_TOPSHELF_EXTENSION)
+    set(RHF_TVOS_TOPSHELF_SRC_DIR "${RHF_TVOS_DIR}/TopShelfExtension")
+    set(RHF_TVOS_TOPSHELF_HERO_1X "${RHF_TVOS_TOPSHELF_DIR}/TopShelfHero-1x.png")
+    set(RHF_TVOS_TOPSHELF_HERO_2X "${RHF_TVOS_TOPSHELF_DIR}/TopShelfHero-2x.png")
+    set(RHF_TVOS_TOPSHELF_PRIVACY "${RHF_TVOS_TOPSHELF_SRC_DIR}/PrivacyInfo.xcprivacy")
+
+    add_executable(RHFTopShelfExtension MACOSX_BUNDLE
+      "${RHF_TVOS_TOPSHELF_SRC_DIR}/RHFTopShelfContentProvider.h"
+      "${RHF_TVOS_TOPSHELF_SRC_DIR}/RHFTopShelfContentProvider.mm"
+      "${RHF_TVOS_TOPSHELF_HERO_1X}"
+      "${RHF_TVOS_TOPSHELF_HERO_2X}"
+      "${RHF_TVOS_TOPSHELF_PRIVACY}"
+    )
+
+    target_compile_options(RHFTopShelfExtension PRIVATE
+      -fobjc-arc
+      -fapplication-extension
+    )
+
+    target_link_options(RHFTopShelfExtension PRIVATE
+      -fapplication-extension
+      -Wl,-e,_NSExtensionMain
+    )
+
+    target_link_libraries(RHFTopShelfExtension PRIVATE
+      "-framework Foundation"
+      "-framework TVServices"
+    )
+
+    set_source_files_properties(
+      "${RHF_TVOS_TOPSHELF_HERO_1X}"
+      "${RHF_TVOS_TOPSHELF_HERO_2X}"
+      "${RHF_TVOS_TOPSHELF_PRIVACY}"
+      PROPERTIES MACOSX_PACKAGE_LOCATION Resources
+    )
+
+    set_target_properties(RHFTopShelfExtension PROPERTIES
+      XCODE_PRODUCT_TYPE "com.apple.product-type.app-extension"
+      MACOSX_BUNDLE_INFO_PLIST "${RHF_TVOS_TOPSHELF_SRC_DIR}/Info.plist"
+      XCODE_ATTRIBUTE_WRAPPER_EXTENSION "appex"
+      XCODE_ATTRIBUTE_ARCHS "arm64"
+      XCODE_ATTRIBUTE_ONLY_ACTIVE_ARCH "NO"
+      XCODE_ATTRIBUTE_CLANG_CXX_LANGUAGE_STANDARD "c++23"
+      XCODE_ATTRIBUTE_CURRENT_PROJECT_VERSION "1"
+      XCODE_ATTRIBUTE_MARKETING_VERSION "0.3.0"
+      XCODE_ATTRIBUTE_GENERATE_INFOPLIST_FILE "NO"
+      XCODE_ATTRIBUTE_TVOS_DEPLOYMENT_TARGET "${RHF_TVOS_DEPLOYMENT_TARGET}"
+      XCODE_ATTRIBUTE_PRODUCT_BUNDLE_IDENTIFIER "${RHF_TVOS_BUNDLE_ID}.TopShelf"
+      XCODE_ATTRIBUTE_SUPPORTED_PLATFORMS "appletvos appletvsimulator"
+      XCODE_ATTRIBUTE_TARGETED_DEVICE_FAMILY "3"
+      XCODE_ATTRIBUTE_APPLICATION_EXTENSION_API_ONLY "YES"
+      XCODE_ATTRIBUTE_SKIP_INSTALL "YES"
+      XCODE_ATTRIBUTE_GCC_STRICT_ALIASING "NO"
+      XCODE_ATTRIBUTE_ENABLE_BITCODE "NO"
+      XCODE_ATTRIBUTE_LD_RUNPATH_SEARCH_PATHS "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
+    )
+
+    add_dependencies(RhythmHeavenWiiPort RHFTopShelfExtension)
+    set_target_properties(RhythmHeavenWiiPort PROPERTIES
+      XCODE_EMBED_APP_EXTENSIONS RHFTopShelfExtension
+      XCODE_EMBED_APP_EXTENSIONS_CODE_SIGN_ON_COPY ON
+      XCODE_EMBED_APP_EXTENSIONS_REMOVE_HEADERS_ON_COPY ON
+    )
+  endif()
 else()
   set(RHF_SHARED_APPLE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ios")
 

@@ -13,6 +13,9 @@ MODE="device"
 TEAM_ID=""
 BUNDLE_ID="dev.rhythmheavenwiiport.tvos"
 BUNDLE_GAME_DATA="${ROOT_DIR}/extracted/SOMJ01"
+DUMP_DIR=""
+PLACEHOLDER_LOGO=0
+ENABLE_TOPSHELF_EXT="ON"
 CLEAN=0
 RECONFIGURE=0
 JOBS="$(sysctl -n hw.ncpu 2>/dev/null || echo 8)"
@@ -31,10 +34,13 @@ while [[ $# -gt 0 ]]; do
       fi
       ;;
     --no-bundle-game-data) BUNDLE_GAME_DATA=""; shift ;;
+    --dump-dir) DUMP_DIR="$2"; shift 2 ;;
+    --placeholder-logo) PLACEHOLDER_LOGO=1; shift ;;
+    --no-topshelf-ext) ENABLE_TOPSHELF_EXT="OFF"; shift ;;
     --reconfigure) RECONFIGURE=1; shift ;;
     --clean) CLEAN=1; shift ;;
     -h|--help)
-      echo "usage: $0 [--device|--simulator] [--team <TEAM_ID>] [--bundle-id <id>] [--bundle-game-data [dir]|--no-bundle-game-data] [--reconfigure] [--clean]"
+      echo "usage: $0 [--device|--simulator] [--team <TEAM_ID>] [--bundle-id <id>] [--bundle-game-data [dir]|--no-bundle-game-data] [--dump-dir <extracted-dir>] [--placeholder-logo] [--no-topshelf-ext] [--reconfigure] [--clean]"
       exit 0
       ;;
     *)
@@ -43,6 +49,12 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+LOGO_DUMP_DIR="${DUMP_DIR:-${BUNDLE_GAME_DATA:-${ROOT_DIR}/extracted/SOMJ01}}"
+USE_DUMP_LOGO="ON"
+if [[ "${PLACEHOLDER_LOGO}" -eq 1 ]]; then
+  USE_DUMP_LOGO="OFF"
+fi
 
 if [[ "${MODE}" == "device" ]]; then
   SDK="appletvos"
@@ -59,7 +71,28 @@ if [[ "${CLEAN}" -eq 1 ]]; then
 fi
 mkdir -p "${BUILD_DIR}/DerivedData"
 
-if [[ ! -d "${BUILD_DIR}/RhythmHeavenWiiPort.xcodeproj" || "${RECONFIGURE}" -eq 1 ]]; then
+echo "=== Preparing tvOS AppIcon, Top Shelf & 16:9 Full-Screen Hero Assets ==="
+LOGO_ARGS=(
+  --platform tvos
+  --dump-dir "${LOGO_DUMP_DIR}"
+  --tvos-assets "${BUILD_DIR}/Assets.xcassets"
+  --tvos-topshelf-dir "${BUILD_DIR}/TopShelfAssets"
+  --stamp "${BUILD_DIR}/.rhf-logo-stamp.json"
+)
+if [[ "${PLACEHOLDER_LOGO}" -eq 1 ]]; then
+  LOGO_ARGS+=(--placeholder)
+fi
+python3 "${ROOT_DIR}/tools/extract_logo.py" "${LOGO_ARGS[@]}"
+
+if [[ -f "${BUILD_DIR}/CMakeCache.txt" ]]; then
+  if ! grep -q '^RHF_USE_DUMP_LOGO:' "${BUILD_DIR}/CMakeCache.txt" || \
+     ! grep -q "^RHF_TVOS_ENABLE_TOPSHELF_EXTENSION:BOOL=${ENABLE_TOPSHELF_EXT}$" "${BUILD_DIR}/CMakeCache.txt"; then
+    echo "=== Stale tvOS Xcode project detected (Assets/TopShelf config changed); reconfiguring ==="
+    RECONFIGURE=1
+  fi
+fi
+
+if [[ ! -d "${BUILD_DIR}/RhythmHeavenWiiPort.xcodeproj" || ! -f "${BUILD_DIR}/CMakeCache.txt" || "${RECONFIGURE}" -eq 1 ]]; then
   echo "=== Configuring tvOS (${MODE} / ${SDK}) with DEVELOPER_DIR=${DEVELOPER_DIR} ==="
   # Clear any partial/poisoned CMake cache before configuring so Release flags are never left empty.
   rm -rf "${BUILD_DIR}/CMakeCache.txt" "${BUILD_DIR}/CMakeFiles"
@@ -73,9 +106,17 @@ if [[ ! -d "${BUILD_DIR}/RhythmHeavenWiiPort.xcodeproj" || "${RECONFIGURE}" -eq 
     -DCMAKE_CXX_FLAGS_RELEASE="-O3 -DNDEBUG" \
     -DCMAKE_OBJC_FLAGS_RELEASE="-O3 -DNDEBUG" \
     -DCMAKE_OBJCXX_FLAGS_RELEASE="-O3 -DNDEBUG" \
-    -DRHF_TVOS_BUNDLE_ID="${BUNDLE_ID}"
-elif [[ -f "${BUILD_DIR}/CMakeFiles/RhythmHeavenWiiPort.dir/Info.plist" ]]; then
-  cp "${ROOT_DIR}/tvos/Info.plist" "${BUILD_DIR}/CMakeFiles/RhythmHeavenWiiPort.dir/Info.plist"
+    -DRHF_TVOS_BUNDLE_ID="${BUNDLE_ID}" \
+    -DRHF_DUMP_DIR="${LOGO_DUMP_DIR}" \
+    -DRHF_USE_DUMP_LOGO="${USE_DUMP_LOGO}" \
+    -DRHF_TVOS_ENABLE_TOPSHELF_EXTENSION="${ENABLE_TOPSHELF_EXT}"
+else
+  if [[ -f "${BUILD_DIR}/CMakeFiles/RhythmHeavenWiiPort.dir/Info.plist" ]]; then
+    cp "${ROOT_DIR}/tvos/Info.plist" "${BUILD_DIR}/CMakeFiles/RhythmHeavenWiiPort.dir/Info.plist"
+  fi
+  if [[ -f "${BUILD_DIR}/CMakeFiles/RHFTopShelfExtension.dir/Info.plist" ]]; then
+    cp "${ROOT_DIR}/tvos/TopShelfExtension/Info.plist" "${BUILD_DIR}/CMakeFiles/RHFTopShelfExtension.dir/Info.plist"
+  fi
 fi
 
 if ! grep -qE '^CMAKE_CXX_FLAGS_RELEASE:STRING=.*-O[123s]' "${BUILD_DIR}/CMakeCache.txt" || \
