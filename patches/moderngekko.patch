@@ -243,7 +243,7 @@ index 0adc855..70dd0cb 100644
    const RuntimeConfig& GetConfig() const;
    const GameMetadata& GetGameMetadata() const;
 diff --git a/src/runtime/dolphin_runtime.cpp b/src/runtime/dolphin_runtime.cpp
-index f9b5405..f64177e 100644
+index f9b5405..2f1ad46 100644
 --- a/src/runtime/dolphin_runtime.cpp
 +++ b/src/runtime/dolphin_runtime.cpp
 @@ -21,8 +21,10 @@
@@ -307,7 +307,26 @@ index f9b5405..f64177e 100644
      const auto preferred =
          std::ranges::find_if(preferred_backends, [&](const char *backend) {
            return std::ranges::contains(audio_backends, backend);
-@@ -828,7 +837,7 @@ RuntimeRunResult Runtime::Run() {
+@@ -700,11 +709,13 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+     recomp_source = StaticRecompModuleSource::Attached(
+         reinterpret_cast<const StaticRecompModuleDesc *>(
+             impl->config.module.descriptor));
+-  recomp_source.host_call = &ModManager::HostCall;
+-  recomp_source.host_call_contains = &ModManager::HostCallContains;
+-  recomp_source.host_call_range_contains =
+-      &ModManager::HostCallRangeContains;
+-  recomp_source.host_call_user = impl->mods.get();
++  if (!mod_report.loaded.empty()) {
++    recomp_source.host_call = &ModManager::HostCall;
++    recomp_source.host_call_contains = &ModManager::HostCallContains;
++    recomp_source.host_call_range_contains =
++        &ModManager::HostCallRangeContains;
++    recomp_source.host_call_user = impl->mods.get();
++  }
+   jit.SetStaticRecompModuleSource(std::move(recomp_source));
+ 
+   s_runtime_active = true;
+@@ -828,7 +839,7 @@ RuntimeRunResult Runtime::Run() {
  
  void Runtime::RequestStop() {
    if (m_impl && m_impl->platform)
@@ -316,7 +335,7 @@ index f9b5405..f64177e 100644
  }
  
  std::optional<RuntimeError> Runtime::Pause() {
-@@ -847,6 +856,77 @@ std::optional<RuntimeError> Runtime::Resume() {
+@@ -847,6 +858,77 @@ std::optional<RuntimeError> Runtime::Resume() {
    return {};
  }
  

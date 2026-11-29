@@ -623,7 +623,7 @@ NSString* RemoteModeSwitchedToastForMode(RHFRemotePlayPauseMode mode)
   __weak RHFTVGameViewController* weakSelf = self;
   _runtimeThread = std::thread([rawRuntime, weakSelf]() {
     pthread_setname_np("RHF.TVHostLoop");
-    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
     const moderngekko::RuntimeRunResult res = rawRuntime->Run();
     if (res.error)
     {

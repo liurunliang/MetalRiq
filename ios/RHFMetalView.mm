@@ -1,6 +1,7 @@
 #import "RHFMetalView.h"
 
 #import <Metal/Metal.h>
+#import <TargetConditionals.h>
 
 @interface RHFMetalView ()
 @property(nonatomic, assign) CGSize lastNotifiedPixelSize;
@@ -27,7 +28,11 @@
     layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
     layer.framebufferOnly = YES;
     layer.opaque = YES;
+#if TARGET_OS_TV
+    layer.contentsScale = 1.0;
+#else
     layer.contentsScale = UIScreen.mainScreen.nativeScale;
+#endif
   }
   return self;
 }
@@ -51,11 +56,17 @@
 
 - (void)updateDrawableMetrics
 {
+#if TARGET_OS_TV
+  // Cap tvOS drawable to 1080p (1920x1080); Wii EFB is 640x528 and tvOS hardware
+  // upscales 1080p -> 4K at near-zero GPU power, avoiding 4x fillrate heat.
+  CGFloat scale = 1.0;
+#else
   CGFloat scale = self.window.screen.nativeScale;
   if (scale <= 0.0)
     scale = UIScreen.mainScreen.nativeScale;
   if (scale <= 0.0)
     scale = 2.0;
+#endif
 
   CAMetalLayer* layer = self.metalLayer;
   if (layer.contentsScale != scale)

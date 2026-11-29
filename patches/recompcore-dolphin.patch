@@ -489,6 +489,81 @@ index b1c5a3a..1e55c76 100644
    add_subdirectory(MacUpdater)
  endif()
  
+diff --git a/Source/Core/Common/BlockingLoop.h b/Source/Core/Common/BlockingLoop.h
+index 472a84b..c17ceca 100644
+--- a/Source/Core/Common/BlockingLoop.h
++++ b/Source/Core/Common/BlockingLoop.h
+@@ -6,6 +6,9 @@
+ #include <atomic>
+ #include <mutex>
+ #include <thread>
++#ifdef __APPLE__
++#include <TargetConditionals.h>
++#endif
+ 
+ #include "Common/Event.h"
+ #include "Common/Flag.h"
+@@ -129,6 +132,11 @@ public:
+     // But a good implementation should call this before already.
+     Prepare();
+ 
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++    constexpr int kMaxDoneSpins = 4;
++    int done_spins = 0;
++#endif
++
+     while (!m_shutdown.IsSet())
+     {
+       payload();
+@@ -141,6 +149,9 @@ public:
+         // So we have to assume on finishing the STATE_NEED_EXECUTION state, that there may be some
+         // remaining tasks.
+         // To process this tasks, we call the payload again within the STATE_LAST_EXECUTION state.
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++        done_spins = 0;
++#endif
+         m_running_state--;
+         break;
+ 
+@@ -150,6 +161,9 @@ public:
+         // execution of the payload. This means we should be ready now.
+         // But bad luck, Wakeup may have been called right now. So break and rerun the payload
+         // if the state was touched.
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++        done_spins = 0;
++#endif
+         if (m_running_state-- != STATE_LAST_EXECUTION)
+           break;
+ 
+@@ -162,6 +176,20 @@ public:
+       case STATE_DONE:
+         // We're done now. So time to check if we want to sleep or if we want to stay in a busy
+         // loop.
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++        if (m_may_sleep.TestAndClear() || ++done_spins >= kMaxDoneSpins)
++        {
++          done_spins = 0;
++          // Try to set the sleeping state.
++          if (m_running_state-- != STATE_DONE)
++            break;
++        }
++        else
++        {
++          // Brief spin before sleeping to avoid power burn on fanless iOS/tvOS SoCs.
++          break;
++        }
++#else
+         if (m_may_sleep.TestAndClear())
+         {
+           // Try to set the sleeping state.
+@@ -173,6 +201,7 @@ public:
+           // Busy loop.
+           break;
+         }
++#endif
+         [[fallthrough]];
+ 
+       case STATE_SLEEPING:
 diff --git a/Source/Core/Common/CMakeLists.txt b/Source/Core/Common/CMakeLists.txt
 index 807dca3..2b0c89b 100644
 --- a/Source/Core/Common/CMakeLists.txt
@@ -694,6 +769,46 @@ index eef6896..383da11 100644
    if (wsi.type == WindowSystemType::MacOS || wsi.type == WindowSystemType::Headless)
      context = std::make_unique<GLContextAGL>();
  #endif
+diff --git a/Source/Core/Common/Hash.cpp b/Source/Core/Common/Hash.cpp
+index a398474..5f8ee36 100644
+--- a/Source/Core/Common/Hash.cpp
++++ b/Source/Core/Common/Hash.cpp
+@@ -12,7 +12,7 @@
+ #include "Common/CPUDetect.h"
+ #include "Common/Intrinsics.h"
+ 
+-#ifdef _M_ARM_64
++#if defined(_M_ARM_64) || (defined(__aarch64__) && defined(__ARM_FEATURE_CRC32))
+ #ifdef _MSC_VER
+ #include <intrin.h>
+ #else
+@@ -357,7 +357,7 @@ static u64 GetHash64_SSE42_CRC32(const u8* src, u32 len, u32 samples)
+   return h[0] + (h[1] << 10) + (h[2] << 21) + (h[3] << 32);
+ }
+ 
+-#elif defined(_M_ARM_64)
++#elif defined(_M_ARM_64) || (defined(__aarch64__) && defined(__ARM_FEATURE_CRC32))
+ 
+ static u64 GetHash64_ARMv8_CRC32(const u8* src, u32 len, u32 samples)
+ {
+@@ -405,6 +405,9 @@ static TextureHashFunction s_texture_hash_func = SetHash64Function;
+ 
+ static u64 SetHash64Function(const u8* src, u32 len, u32 samples)
+ {
++#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && !defined(_M_ARM_64)
++  s_texture_hash_func = &GetHash64_ARMv8_CRC32;
++#else
+   if (cpu_info.bCRC32)
+   {
+ #if defined(_M_X86_64)
+@@ -417,6 +420,7 @@ static u64 SetHash64Function(const u8* src, u32 len, u32 samples)
+   {
+     s_texture_hash_func = &GetMurmurHash3;
+   }
++#endif
+   return s_texture_hash_func(src, len, samples);
+ }
+ 
 diff --git a/Source/Core/Common/MemoryUtil.cpp b/Source/Core/Common/MemoryUtil.cpp
 index 0d66890..8eee6c1 100644
 --- a/Source/Core/Common/MemoryUtil.cpp
@@ -819,6 +934,41 @@ index 1885e36..cadefee 100644
    void Wait() { dispatch_semaphore_wait(m_handle, DISPATCH_TIME_FOREVER); }
    void Post() { dispatch_semaphore_signal(m_handle); }
  
+diff --git a/Source/Core/Common/Timer.cpp b/Source/Core/Common/Timer.cpp
+index fcbbd7b..a3ce8ba 100644
+--- a/Source/Core/Common/Timer.cpp
++++ b/Source/Core/Common/Timer.cpp
+@@ -11,6 +11,9 @@
+ #include <windows.h>
+ #include <timeapi.h>
+ #endif
++#ifdef __APPLE__
++#include <TargetConditionals.h>
++#endif
+ 
+ #include "Common/CommonTypes.h"
+ #include "Common/Logging/Log.h"
+@@ -154,6 +157,12 @@ PrecisionTimer::~PrecisionTimer()
+ 
+ void PrecisionTimer::SleepUntil(Clock::time_point target)
+ {
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++  // Avoid spinning in swtch_pri on iOS/tvOS; XNU nanosleep wakes with sub-millisecond
++  // accuracy while letting P-cores enter hardware C-state sleep.
++  std::this_thread::sleep_until(target);
++  return;
++#else
+   constexpr auto SPIN_TIME =
+       std::chrono::milliseconds{TIMER_RESOLUTION_MS} + std::chrono::microseconds{20};
+ 
+@@ -191,6 +200,7 @@ void PrecisionTimer::SleepUntil(Clock::time_point target)
+     std::this_thread::yield();
+ #endif
+   }
++#endif
+ }
+ 
+ // Results are appropriately slewed on Linux, but not on Windows, macOS, or FreeBSD.
 diff --git a/Source/Core/Common/WindowSystemInfo.h b/Source/Core/Common/WindowSystemInfo.h
 index 9d15477..1fd3127 100644
 --- a/Source/Core/Common/WindowSystemInfo.h
@@ -911,6 +1061,33 @@ index f30654c..cc9b5f5 100644
  elseif(UNIX)
    target_sources(core PRIVATE
      HW/EXI/BBA/TAP_Unix.cpp
+diff --git a/Source/Core/Core/Config/MainSettings.cpp b/Source/Core/Core/Config/MainSettings.cpp
+index cddac14..08b07fb 100644
+--- a/Source/Core/Core/Config/MainSettings.cpp
++++ b/Source/Core/Core/Config/MainSettings.cpp
+@@ -3,6 +3,10 @@
+ 
+ #include "Core/Config/MainSettings.h"
+ 
++#ifdef __APPLE__
++#include <TargetConditionals.h>
++#endif
++
+ #include <sstream>
+ 
+ #include <fmt/format.h>
+@@ -218,9 +222,8 @@ const Info<bool> MAIN_ACCURATE_NANS{{System::Main, "Core", "AccurateNaNs"}, fals
+ const Info<bool> MAIN_ACCURATE_FMADDS{{System::Main, "Core", "AccurateFmadds"}, true};
+ const Info<bool> MAIN_DISABLE_ICACHE{{System::Main, "Core", "DisableICache"}, false};
+ const Info<float> MAIN_EMULATION_SPEED{{System::Main, "Core", "EmulationSpeed"}, 1.0f};
+-#if defined(ANDROID)
+-// Currently disabled by default on Android for concern of increased power usage while on battery.
+-// It is also not yet exposed in the UI on Android.
++#if defined(ANDROID) || (defined(__APPLE__) && TARGET_OS_IPHONE)
++// Disabled by default on mobile/tvOS to avoid high-power busy-wait spinning on fanless SoCs.
+ constexpr bool DEFAULT_PRECISION_FRAME_TIMING = false;
+ #else
+ constexpr bool DEFAULT_PRECISION_FRAME_TIMING = true;
 diff --git a/Source/Core/Core/Config/MainSettings.h b/Source/Core/Core/Config/MainSettings.h
 index 14689b4..d190fae 100644
 --- a/Source/Core/Core/Config/MainSettings.h
@@ -924,7 +1101,7 @@ index 14689b4..d190fae 100644
  
  namespace PowerPC
 diff --git a/Source/Core/Core/Core.cpp b/Source/Core/Core/Core.cpp
-index e58579e..9ca0bbb 100644
+index e58579e..67cea25 100644
 --- a/Source/Core/Core/Core.cpp
 +++ b/Source/Core/Core/Core.cpp
 @@ -18,6 +18,8 @@
@@ -941,7 +1118,7 @@ index e58579e..9ca0bbb 100644
    else
      Common::SetCurrentThreadName("CPU-GPU thread");
 +#ifdef __APPLE__
-+  pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++  pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
 +#endif
  
    // This needs to be delayed until after the video backend is ready.
@@ -951,7 +1128,7 @@ index e58579e..9ca0bbb 100644
      std::thread gpu_thread{[&] {
        Common::SetCurrentThreadName("Video thread");
 +#ifdef __APPLE__
-+      pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++      pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
 +#endif
  
        const bool is_init = init_video();
@@ -1111,10 +1288,10 @@ index 49c278b..8a748bf 100644
  #elif defined(_M_ARM_64)
    return CPUCore::JITARM64;
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
-index e3581cc..b35499d 100644
+index e3581cc..6194977 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
-@@ -10,7 +10,9 @@
+@@ -10,21 +10,26 @@
  #include <sstream>
  
  #include "Common/Config/Config.h"
@@ -1124,7 +1301,9 @@ index e3581cc..b35499d 100644
  #include "Common/FileUtil.h"
  #include "Common/Logging/Log.h"
  #include "Core/Config/MainSettings.h"
-@@ -19,12 +21,14 @@
+ #include "Core/Config/StaticRecompSettings.h"
+ #include "Core/Config/ConfigManager.h"
++#include "Core/PowerPC/PPCAnalyst.h"
  #include "Core/PowerPC/StaticRecomp/StaticRecompLockstep.h"
  #include "Core/System.h"
  
@@ -1139,7 +1318,7 @@ index e3581cc..b35499d 100644
  
  
  StaticRecompCore* g_static_recomp_core = nullptr;
-@@ -185,10 +189,12 @@ void StaticRecompCore::Init()
+@@ -185,10 +190,12 @@ void StaticRecompCore::Init()
    m_lockstep_verifier = std::make_unique<StaticRecompLockstep::StaticRecompLockstepVerifier>(*this);
    m_lockstep_verifier->Init();
  
@@ -1152,7 +1331,7 @@ index e3581cc..b35499d 100644
  #endif
    if (m_fallback_jit)
    {
-@@ -229,8 +235,10 @@ void StaticRecompCore::Shutdown()
+@@ -229,8 +236,10 @@ void StaticRecompCore::Shutdown()
    m_lockstep_verifier.reset();
    m_block_cache.Shutdown();
    m_module = nullptr;
@@ -1163,7 +1342,7 @@ index e3581cc..b35499d 100644
  
    if (m_fallback_jit)
    {
-@@ -256,6 +264,10 @@ void StaticRecompCore::LoadModule()
+@@ -256,6 +265,10 @@ void StaticRecompCore::LoadModule()
    }
    else
    {
@@ -1174,7 +1353,7 @@ index e3581cc..b35499d 100644
      if (path.empty() || !File::Exists(path) || !m_library.Open(path.c_str()))
      {
        ERROR_LOG_FMT(POWERPC, "StaticRecomp: failed to open explicit module '{}'.", path);
-@@ -264,13 +276,16 @@ void StaticRecompCore::LoadModule()
+@@ -264,13 +277,16 @@ void StaticRecompCore::LoadModule()
      const auto get_module = reinterpret_cast<StaticRecompGetModuleFn>(
          m_library.GetSymbolAddress(STATICRECOMP_GET_MODULE_SYMBOL));
      desc = get_module ? get_module() : nullptr;
@@ -1191,8 +1370,81 @@ index e3581cc..b35499d 100644
    };
  
    if (!desc)
+@@ -332,6 +348,8 @@ void StaticRecompCore::LoadModule()
+   m_lookup_ram_size = 0;
+   m_lookup_exram_size = 0;
+   m_chunk_lookup_table.clear();
++  m_idle_loop_cache.clear();
++  m_last_idle_pc = 0;
+ 
+   if (m_module_source.host_call_range_contains)
+   {
+@@ -348,11 +366,63 @@ void StaticRecompCore::LoadModule()
+                  desc->num_smc_ranges);
+ }
+ 
++bool StaticRecompCore::IsBusyWaitLoopAt(u32 pc)
++{
++  if ((pc & 3u) != 0)
++    return false;
++
++  if (const auto it = m_idle_loop_cache.find(pc); it != m_idle_loop_cache.end())
++  {
++    if (it->second)
++      m_last_idle_pc = pc;
++    return it->second;
++  }
++
++  // Ensure MMU sees up-to-date guest MSR translation flags before fetching instructions.
++  PropagateGuestMSR();
++
++  constexpr std::size_t kMaxIdleLoopInstructions = 16;
++  PPCAnalyst::PPCAnalyzer analyzer;
++  PPCAnalyst::CodeBlock block;
++  PPCAnalyst::BlockStats stats{};
++  PPCAnalyst::BlockRegStats gpa{};
++  PPCAnalyst::BlockRegStats fpa{};
++  block.m_stats = &stats;
++  block.m_gpa = &gpa;
++  block.m_fpa = &fpa;
++  PPCAnalyst::CodeBuffer buffer(kMaxIdleLoopInstructions);
++
++  analyzer.Analyze(pc, &block, &buffer, kMaxIdleLoopInstructions);
++
++  bool is_idle = false;
++  if (!block.m_memory_exception && !block.m_broken && block.m_num_instructions > 0)
++  {
++    for (u32 i = 0; i < block.m_num_instructions; ++i)
++    {
++      if (buffer[i].branchIsIdleLoop)
++      {
++        is_idle = true;
++        break;
++      }
++    }
++  }
++
++  if (m_idle_loop_cache.size() >= 1024)
++    m_idle_loop_cache.clear();
++  m_idle_loop_cache.emplace(pc, is_idle);
++  if (is_idle)
++    m_last_idle_pc = pc;
++  return is_idle;
++}
++
+ void StaticRecompCore::ClearCache()
+ {
+   if (m_fallback_jit)
+     m_fallback_jit->ClearCache();
+ 
++  m_idle_loop_cache.clear();
++  m_last_idle_pc = 0;
++
+   if (!m_module)
+     return;
+   std::fill(m_chunk_state.begin(), m_chunk_state.end(), u8{CHUNK_UNVERIFIED});
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
-index d084fea..6bcb385 100644
+index d084fea..d4ad2ff 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
 @@ -9,7 +9,9 @@
@@ -1205,7 +1457,15 @@ index d084fea..6bcb385 100644
  #include "Core/PowerPC/JitCommon/JitBase.h"
  #include "Core/PowerPC/JitCommon/JitCache.h"
  #include "Core/PowerPC/StaticRecomp/StaticRecompABI.h"
-@@ -161,7 +163,9 @@ private:
+@@ -122,6 +124,7 @@ private:
+   };
+ 
+   void OnICacheInvalidate(u32 address, u32 length);
++  bool IsBusyWaitLoopAt(u32 pc);
+   int ChunkIndexOf(u32 address);
+   bool IsForcedFallbackAddress(u32 address) const;
+   bool ChunkContainsHostCall(u32 index) const;
+@@ -161,7 +164,9 @@ private:
    EmptyBlockCache m_block_cache{*this};
  
    CPUState m_guest{};
@@ -1215,6 +1475,81 @@ index d084fea..6bcb385 100644
    StaticRecompModuleSource m_module_source;
    const StaticRecompModuleDesc* m_module = nullptr;
    bool m_module_active = false;
+@@ -212,6 +217,8 @@ private:
+   bool m_collect_dispatch_samples = false;
+   bool m_has_rel_modules = false;
+   u32 m_idle_pc = 0;
++  u32 m_last_idle_pc = 0;
++  std::unordered_map<u32, bool> m_idle_loop_cache;
+ };
+ 
+ extern StaticRecompCore* g_static_recomp_core;
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
+index d91ec2d..3a80900 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_Run.cpp
+@@ -181,10 +181,17 @@ void StaticRecompCore::Run()
+           m_guest.timebase += total_cycles / SystemTimers::TIMER_RATIO;
+           m_timebase_cycle_remainder = total_cycles % SystemTimers::TIMER_RATIO;
+ 
+-          // Idle loop skipping for configured target loops (e.g. Wii Menu OSIdleThread)
+-          if (m_guest.pc == m_idle_pc && m_idle_pc != 0)
++          // Idle loop skipping: honor explicit StaticRecompIdlePC and automatically
++          // detect Dolphin-verified busy-wait loops once a dispatch stays at the same PC.
++          if (ppc.downcount > 0 && m_guest.exception == 0 &&
++              (ppc.Exceptions & SYNC_EXCEPTION_MASK) == 0)
+           {
+-            m_system.GetCoreTiming().Idle();
++            if ((m_idle_pc != 0 && m_guest.pc == m_idle_pc) ||
++                (m_guest.pc == runtime_dispatch_address &&
++                 (m_guest.pc == m_last_idle_pc || IsBusyWaitLoopAt(m_guest.pc))))
++            {
++              core_timing.Idle();
++            }
+           }
+ 
+           // ctx->timebase is refreshed at burst start (SyncIn), and here we
+diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
+index 491c57e..19dcc76 100644
+--- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
++++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
+@@ -339,6 +339,7 @@ void StaticRecompCore::OnICacheInvalidate(u32 address, u32 length)
+ 
+   if (!m_module_active || length == 0)
+     return;
++  const u32 runtime_address = address;
+   u32 linked_address = address;
+   ResolveNativeAddress(address, &linked_address, nullptr);
+   address = linked_address;
+@@ -370,4 +371,28 @@ void StaticRecompCore::OnICacheInvalidate(u32 address, u32 length)
+       ++m_reverify_events;
+     }
+   }
++
++  if (!m_idle_loop_cache.empty())
++  {
++    const u32 runtime_last =
++        (static_cast<u64>(runtime_address) + length - 1u > 0xFFFFFFFFull) ?
++            0xFFFFFFFFu :
++            runtime_address + (length - 1u);
++    for (auto it = m_idle_loop_cache.begin(); it != m_idle_loop_cache.end();)
++    {
++      // Conservative 64-byte window covering the max 16-instruction idle loop body.
++      const u32 pc = it->first;
++      const u32 pc_end = pc <= 0xFFFFFFC0u ? pc + 63u : 0xFFFFFFFFu;
++      if (pc <= runtime_last && pc_end >= runtime_address)
++      {
++        if (m_last_idle_pc == pc)
++          m_last_idle_pc = 0;
++        it = m_idle_loop_cache.erase(it);
++      }
++      else
++      {
++        ++it;
++      }
++    }
++  }
+ }
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp
 index 2bed07c..7365841 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp
@@ -1245,7 +1580,7 @@ index 5b0729a..7c2a764 100644
  protected:
 diff --git a/Source/Core/DolphinNoGUI/PlatformIOS.cpp b/Source/Core/DolphinNoGUI/PlatformIOS.cpp
 new file mode 100644
-index 0000000..4aa3989
+index 0000000..5fdc94b
 --- /dev/null
 +++ b/Source/Core/DolphinNoGUI/PlatformIOS.cpp
 @@ -0,0 +1,55 @@
