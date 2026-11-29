@@ -4,7 +4,7 @@ set -euo pipefail
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 
 if [[ $# -lt 1 || $# -gt 3 ]]; then
-  echo "usage: $0 <path-to-RhythmHeavenWiiPort.app> [device|simulator|tvos|tvos-simulator] [--allow-bundled-game-data]" >&2
+  echo "usage: $0 <path-to-MetalRiq.app> [device|simulator|tvos|tvos-simulator] [--allow-bundled-game-data]" >&2
   exit 64
 fi
 
@@ -14,7 +14,7 @@ ALLOW_BUNDLED=0
 if [[ "${3:-}" == "--allow-bundled-game-data" ]]; then
   ALLOW_BUNDLED=1
 fi
-BINARY="${APP_BUNDLE}/RhythmHeavenWiiPort"
+BINARY="${APP_BUNDLE}/MetalRiq"
 
 if [[ ! -d "${APP_BUNDLE}" || ! -x "${BINARY}" ]]; then
   echo "ERROR: iOS app executable not found at ${BINARY}" >&2

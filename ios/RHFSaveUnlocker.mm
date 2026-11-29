@@ -28,7 +28,7 @@ constexpr NSUInteger kOffPerfectOrder = 171;
 constexpr NSUInteger kOff2PStages = 224;
 constexpr NSUInteger kOffIntroFlag = 592;
 
-NSString* const kErrorDomain = @"dev.rhythmheavenwiiport.saveunlocker";
+NSString* const kErrorDomain = @"dev.metalriq.saveunlocker";
 
 uint32_t ComputeCRC32(const uint8_t* data, size_t len)
 {

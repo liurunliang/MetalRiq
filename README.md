@@ -1,15 +1,17 @@
-# RhythmHeavenWiiPort
+# MetalRiq
 
-Zero-JIT native Apple Silicon static recompilation port of **みんなのリズム天国 / Rhythm Heaven Fever** (Wii Japanese release, Disc ID `SOMJ01`) for **macOS**, **iOS / iPadOS**, and **tvOS (Apple TV)**.
+Zero-JIT native Apple Silicon static recompilation runtime & host port for **macOS**, **iOS / iPadOS**, and **tvOS (Apple TV)**, targeting the Japanese Wii release Disc ID `SOMJ01` (*Rhythm Heaven Fever* / みんなのリズム天国).
 
-> **Copyright & BYOD Notice (重要版权声明)**  
+> **Copyright, BYOD & Trademark Notice (版权与商标声明)**  
 > This repository contains **only original host/UI wrapper code, build scripts, and patches to open-source runtime dependencies**.  
-> It contains **NO** copyrighted Nintendo / Wii game assets, ROMs, ISOs, RVZ images, decryption keys, save files, or statically recompiled C++ code lifted from `main.dol`.  
-> You must provide your own legally dumped Japanese Wii disc image (`SOMJ01`) to generate the static module and supply game assets locally.
+> It contains **NO** copyrighted game assets, ROMs, ISOs, RVZ images, decryption keys, save files, or statically recompiled C++ code lifted from `main.dol`.  
+> You must provide your own legally dumped Japanese `SOMJ01` disc image to generate the static module and supply game assets locally. Do **not** distribute compiled binaries linked with recompiled game code or bundled game assets.  
+>
+> *"Rhythm Heaven", "Rhythm Heaven Fever", "みんなのリズム天国", "Wii", and "Nintendo" are trademarks of Nintendo Co., Ltd. MetalRiq is an independent, unofficial open-source project and is not affiliated with, endorsed by, or sponsored by Nintendo.*
 
 ## Features
 
-- **Strict Zero-JIT Single Binary**: Statically links the recompiled `SOMJ01` module (`libgSOMJ01_recomp.a`) with all hardware JITs, `CachedInterpreter`, `dlopen` dynamic modules, and executable/RWX memory disabled (`MODERNGEKKO_NO_JIT=ON`).
+- **Strict Zero-JIT Single Binary**: Statically links the locally recompiled `SOMJ01` module (`libgSOMJ01_recomp.a`) with all hardware JITs, `CachedInterpreter`, `dlopen` dynamic modules, and executable/RWX memory disabled (`MODERNGEKKO_NO_JIT=ON`).
 - **Native Metal Rendering**: Runs via Dolphin/RecompCore's Metal backend on macOS, iOS, and tvOS.
 - **Low-Latency Audio**:
   - macOS: Cubeb backend.
@@ -17,13 +19,14 @@ Zero-JIT native Apple Silicon static recompilation port of **みんなのリズ�
 - **Multi-Platform Native Hosts**:
   - **macOS (`src/`, `macos/`)**: Standalone binary & `.app` bundle with BYOD disc importer UI, keyboard + native `GameController` support.
   - **iOS / iPadOS (`ios/`)**: Fullscreen landscape Metal view, low-latency touch controls with haptics & customizable opacity, auto-hiding overlay when a physical Bluetooth controller connects, in-app BYOD `.rvz`/`.iso`/`.wbfs` importer, and built-in save unlocker.
-  - **tvOS (`tvos/`)**: Apple TV host with Siri Remote / GameController navigation, `NSUserDefaults` persistent save backup (`RHFTVSaveSync`) against `Library/Caches` eviction, and built-in save unlocker.
+  - **tvOS (`tvos/`)**: Apple TV host with Siri Remote / GameController navigation, `NSUserDefaults` persistent save backup (`RHFTVSaveSync`) against `Library/Caches` eviction, Settings.bundle tools, and full-screen `TVTopShelfExtension`.
 - **Compliance Audit Scripts**: `tools/audit_zero_jit.sh` and `tools/audit_ios_app.sh` verify zero JIT/RWX symbols, system-only frameworks, and BYOD hygiene.
 
 ## Repository Layout
 
 ```text
 .
+├── LICENSE                  # GNU General Public License v3.0
 ├── CMakeLists.txt           # Unified macOS / iOS / tvOS zero-JIT CMake build
 ├── src/                     # macOS host entrypoint, Cocoa BYOD bridge, controller host
 ├── macos/                   # macOS Info.plist
@@ -33,11 +36,11 @@ Zero-JIT native Apple Silicon static recompilation port of **みんなのリズ�
 ├── tools/
 │   ├── setup_deps.sh        # Clone pinned upstream dependencies into refs/ and apply patches
 │   ├── extract_rvz.py       # Pure-Python Wii DATA partition extractor for .rvz images
-│   ├── extract_logo.py      # Build-time logo, tvOS 3D parallax icon & Top Shelf extractor from local dump
+│   ├── extract_logo.py      # Build-time icon, disc title, tvOS 3D parallax & Top Shelf extractor from local dump
 │   ├── unlock_save.py       # CLI save editor/unlocker for Riq.dat (with automatic backup)
-│   ├── build_macos_app.sh   # Build & package macOS RhythmHeavenWiiPort.app
-│   ├── build_ios.sh         # Build & package iOS RhythmHeavenWiiPort.app / .ipa
-│   ├── build_tvos.sh        # Build & package tvOS RhythmHeavenWiiPort.app / .ipa
+│   ├── build_macos_app.sh   # Build & package macOS MetalRiq.app
+│   ├── build_ios.sh         # Build & package iOS MetalRiq.app / .ipa
+│   ├── build_tvos.sh        # Build & package tvOS MetalRiq.app / .ipa
 │   ├── audit_zero_jit.sh    # Mach-O zero-JIT & system-dylib audit (macOS)
 │   └── audit_ios_app.sh     # Mach-O / bundle compliance & BYOD audit (iOS / tvOS)
 ├── run_macos_metal.sh       # Dev runner using dynamic ModernGekko module
@@ -49,7 +52,7 @@ Zero-JIT native Apple Silicon static recompilation port of **みんなのリズ�
 - macOS on Apple Silicon (`arm64`)
 - Full Xcode (for iOS / tvOS SDKs) & Xcode Command Line Tools
 - `cmake` (>= 3.24), `ninja`, `git`, `python3` (with `zstandard` for `tools/extract_rvz.py`)
-- Your own legally dumped Japanese *Rhythm Heaven Fever* (`SOMJ01`) Wii disc image
+- Your own legally dumped Japanese `SOMJ01` Wii disc image
 
 ## Quick Start
 
@@ -79,7 +82,7 @@ cmake --build build/moderngekko --target moderngekko-port
 
 ### 4. Build for macOS, iOS, or tvOS
 
-When `extracted/SOMJ01` is present locally, all three build scripts automatically extract and compose the official game logo, macOS `.icns`, iOS `AppIcon`, tvOS 3-layer parallax icons, static `@1x`/`@2x` Top Shelf banners, and 16:9 full-screen `TVTopShelfExtension` hero artwork into gitignored `build/` directories. Pass `--placeholder-logo` to force clean-room placeholder icons for public BYOD distribution.
+All three build scripts produce **BYOD** bundles without bundled game assets by default. When `extracted/SOMJ01` is present locally, they automatically extract the disc's localized display name (`opening.bnr` / `boot.bin`) and compose local app icons and Top Shelf artwork into gitignored `build/` directories; pass `--placeholder-logo` to force clean-room `MetalRiq` display names and geometric placeholder icons.
 
 - **macOS `.app` bundle** (BYOD by default; pass `--bundle-game-data` for personal self-contained use):
   ```bash
@@ -88,12 +91,14 @@ When `extracted/SOMJ01` is present locally, all three build scripts automaticall
 - **iOS `.app` / `.ipa`** (BYOD by default; pass `--team <TEAM_ID>` to sign, `--simulator` for simulator):
   ```bash
   ./tools/build_ios.sh
-  ./tools/audit_ios_app.sh build/ios-device/Release-iphoneos/RhythmHeavenWiiPort.app device
+  ./tools/audit_ios_app.sh build/ios-device/Release-iphoneos/MetalRiq.app device
   ```
-- **tvOS `.app` / `.ipa`** (includes 16:9 full-screen `RHFTopShelfExtension.appex` by default; pass `--no-topshelf-ext` to omit the extension for single-bundle-ID sideloading, `--no-bundle-game-data` for a clean BYOD bundle, `--team <TEAM_ID>` to sign):
+- **tvOS `.app` / `.ipa`** (BYOD by default; because tvOS has no user-accessible file picker, pass `--bundle-game-data` when packaging for personal sideloading on your own Apple TV; pass `--no-topshelf-ext` for single-bundle-ID sideloading, `--team <TEAM_ID>` to sign):
   ```bash
   ./tools/build_tvos.sh
-  ./tools/audit_ios_app.sh build/tvos-device/Release-appletvos/RhythmHeavenWiiPort.app tvos --allow-bundled-game-data
+  ./tools/audit_ios_app.sh build/tvos-device/Release-appletvos/MetalRiq.app tvos
+  # Personal self-contained Apple TV sideload build:
+  ./tools/build_tvos.sh --bundle-game-data --team <TEAM_ID>
   ```
 
 ### Optional: Save File Unlocker
@@ -106,8 +111,15 @@ python3 tools/unlock_save.py --mode stages   # stages | medals | perfect
 python3 tools/unlock_save.py --restore       # restore automatic Riq.dat.orig.bak backup
 ```
 
-## Credits & Upstream Projects
+## License & Credits
 
-- [ModernGekko](https://github.com/ExpansionPak/ModernGekko) (GPL-3.0)
-- [RecompCore](https://github.com/ExpansionPak/RecompCore) & [Dolphin Emulator](https://dolphin-emu.org/) (GPL-2.0-or-later)
-- [DolRecomp](https://github.com/ExpansionPak/DolRecomp)
+MetalRiq is licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)** — see [LICENSE](LICENSE) for the full text.
+
+New files added inside `patches/recompcore-dolphin.patch` are licensed under **`GPL-2.0-or-later`** to remain compatible with both upstream Dolphin and GPLv3 builds.
+
+### Upstream Projects
+
+- [ModernGekko](https://github.com/ExpansionPak/ModernGekko) (`GPL-3.0-or-later`)
+- [RecompCore](https://github.com/ExpansionPak/RecompCore) & [Dolphin Emulator](https://dolphin-emu.org/) (`GPL-2.0-or-later`, GPLv3-compatible)
+- [DolRecomp](https://github.com/ExpansionPak/DolRecomp) (`GPL-3.0`)
+- [curl](https://curl.se/) (MIT-like curl license; `patches/curl-apple-pipe2.patch`)

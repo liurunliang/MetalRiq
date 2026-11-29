@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD_DIR="${ROOT_DIR}/build/standalone"
 OUT_DIR="${ROOT_DIR}/build/macos"
-APP_BUNDLE="${OUT_DIR}/RhythmHeavenWiiPort.app"
+APP_BUNDLE="${OUT_DIR}/MetalRiq.app"
 BUNDLE_GAME_DATA=""
 DUMP_DIR=""
 PLACEHOLDER_LOGO=0
@@ -38,29 +38,38 @@ echo "=== Building macOS Zero-JIT single binary ==="
 if [[ ! -f "${BUILD_DIR}/build.ninja" ]]; then
   cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -G Ninja -DCMAKE_BUILD_TYPE=Release
 fi
-cmake --build "${BUILD_DIR}" --target RhythmHeavenWiiPort -j"${JOBS}"
+cmake --build "${BUILD_DIR}" --target MetalRiq -j"${JOBS}"
 
-BIN_SRC="${BUILD_DIR}/RhythmHeavenWiiPort"
+BIN_SRC="${BUILD_DIR}/MetalRiq"
 if [[ ! -x "${BIN_SRC}" ]]; then
   echo "ERROR: built binary not found at ${BIN_SRC}" >&2
   exit 1
 fi
 
-echo "=== Generating macOS AppIcon.icns ==="
+echo "=== Generating macOS AppIcon.icns & Info.plist ==="
 mkdir -p "${OUT_DIR}"
 ICNS_PATH="${OUT_DIR}/AppIcon.icns"
+INFO_PLIST_PATH="${OUT_DIR}/Info.plist"
+TITLE_PATH="${OUT_DIR}/.rhf-app-title.txt"
 LOGO_ARGS=(
   --platform macos
   --dump-dir "${LOGO_DUMP_DIR}"
   --macos-icns "${ICNS_PATH}"
+  --info-plist-in "${ROOT_DIR}/macos/Info.plist"
+  --info-plist-out "${INFO_PLIST_PATH}"
+  --title-out "${TITLE_PATH}"
   --stamp "${OUT_DIR}/.rhf-logo-stamp.json"
 )
 if [[ "${PLACEHOLDER_LOGO}" -eq 1 ]]; then
   LOGO_ARGS+=(--placeholder)
 fi
 python3 "${ROOT_DIR}/tools/extract_logo.py" "${LOGO_ARGS[@]}"
+APP_DISPLAY_NAME="MetalRiq"
+if [[ -f "${TITLE_PATH}" ]]; then
+  APP_DISPLAY_NAME="$(head -n 1 "${TITLE_PATH}")"
+fi
 
-echo "=== Assembling ${APP_BUNDLE} ==="
+echo "=== Assembling ${APP_BUNDLE} (display name: ${APP_DISPLAY_NAME}) ==="
 PRESERVE_GAMEDATA=""
 if [[ -z "${BUNDLE_GAME_DATA}" && -d "${APP_BUNDLE}/Contents/Resources/GameData" ]]; then
   PRESERVE_GAMEDATA="${OUT_DIR}/.GameData-preserve"
@@ -70,12 +79,22 @@ fi
 
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${APP_BUNDLE}/Contents/MacOS" "${APP_BUNDLE}/Contents/Resources"
-cp "${BIN_SRC}" "${APP_BUNDLE}/Contents/MacOS/RhythmHeavenWiiPort"
-strip -S "${APP_BUNDLE}/Contents/MacOS/RhythmHeavenWiiPort"
-cp "${ROOT_DIR}/macos/Info.plist" "${APP_BUNDLE}/Contents/Info.plist"
+cp "${BIN_SRC}" "${APP_BUNDLE}/Contents/MacOS/MetalRiq"
+strip -S "${APP_BUNDLE}/Contents/MacOS/MetalRiq"
+cp "${INFO_PLIST_PATH}" "${APP_BUNDLE}/Contents/Info.plist"
 cp "${ICNS_PATH}" "${APP_BUNDLE}/Contents/Resources/AppIcon.icns"
 cp -R "${ROOT_DIR}/refs/ModernGekko/vendor/dolphin/Data/Sys" "${APP_BUNDLE}/Contents/Resources/Sys"
 printf 'APPL????' > "${APP_BUNDLE}/Contents/PkgInfo"
+
+if [[ -n "${APP_DISPLAY_NAME}" && "${APP_DISPLAY_NAME}" != "MetalRiq" ]]; then
+  esc_name="${APP_DISPLAY_NAME//\\/\\\\}"
+  esc_name="${esc_name//\"/\\\"}"
+  for lproj in Base.lproj en.lproj ja.lproj zh-Hans.lproj; do
+    mkdir -p "${APP_BUNDLE}/Contents/Resources/${lproj}"
+    printf '"CFBundleDisplayName" = "%s";\n"CFBundleName" = "%s";\n' "${esc_name}" "${esc_name}" \
+      > "${APP_BUNDLE}/Contents/Resources/${lproj}/InfoPlist.strings"
+  done
+fi
 
 if [[ -n "${BUNDLE_GAME_DATA}" ]]; then
   if [[ ! -f "${BUNDLE_GAME_DATA}/sys/boot.bin" || ! -f "${BUNDLE_GAME_DATA}/sys/main.dol" || ! -d "${BUNDLE_GAME_DATA}/files" ]]; then
@@ -94,7 +113,7 @@ codesign --force --deep --sign - "${APP_BUNDLE}"
 codesign --verify --deep --strict "${APP_BUNDLE}"
 
 echo "=== Running Zero-JIT Compliance Audit ==="
-"${ROOT_DIR}/tools/audit_zero_jit.sh" "${APP_BUNDLE}/Contents/MacOS/RhythmHeavenWiiPort"
+"${ROOT_DIR}/tools/audit_zero_jit.sh" "${APP_BUNDLE}/Contents/MacOS/MetalRiq"
 
 app_size="$(du -sh "${APP_BUNDLE}" | awk '{print $1}')"
 echo "=== macOS App Bundle Ready: ${APP_BUNDLE} (${app_size}) ==="

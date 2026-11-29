@@ -38,7 +38,7 @@ NSString* AppSupportRoot()
   NSArray<NSString*>* dirs =
       NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES);
   NSString* base = dirs.firstObject ?: NSHomeDirectory();
-  NSString* root = [base stringByAppendingPathComponent:@"RhythmHeavenWiiPort"];
+  NSString* root = [base stringByAppendingPathComponent:@"MetalRiq"];
   [[NSFileManager defaultManager] createDirectoryAtPath:root
                             withIntermediateDirectories:YES
                                              attributes:nil
@@ -55,6 +55,20 @@ bool IsRunningInsideAppBundle()
   {
     NSString* path = [[NSBundle mainBundle] bundlePath];
     return [path hasSuffix:@".app"];
+  }
+}
+
+std::string GetAppDisplayName()
+{
+  @autoreleasepool
+  {
+    NSBundle* bundle = [NSBundle mainBundle];
+    NSString* name = [bundle objectForInfoDictionaryKey:@"CFBundleDisplayName"];
+    if (![name isKindOfClass:[NSString class]] || name.length == 0)
+      name = [bundle objectForInfoDictionaryKey:@"CFBundleName"];
+    if ([name isKindOfClass:[NSString class]] && name.length > 0)
+      return name.UTF8String;
+    return "MetalRiq";
   }
 }
 
@@ -180,11 +194,11 @@ bool PromptAndImportGameData(const std::string& dest_game_dir)
     NSApplication* app = EnsureCocoaApplication();
 
     NSAlert* intro = [[NSAlert alloc] init];
-    intro.messageText = @"导入《大家的节奏天国》(SOMJ01) 游戏镜像";
+    intro.messageText = @"导入 SOMJ01 游戏镜像";
     intro.informativeText =
-        @"本应用为纯净零 JIT 静态重编译外壳，不含任天堂游戏资产。\n\n"
-        @"请选择你合法备份的日版 Wii 镜像（.rvz / .iso / .wbfs / .gcz / .wia）或已解包的 SOMJ01 文件夹。\n"
-        @"导入仅需一次，数据将保存至 ~/Library/Application Support/RhythmHeavenWiiPort/GameData。";
+        @"MetalRiq 为纯净零 JIT 静态重编译运行时，不含任何游戏资产。\n\n"
+        @"请选择你合法备份的日版 SOMJ01 光盘镜像（.rvz / .iso / .wbfs / .gcz / .wia）或已解包的 SOMJ01 文件夹。\n"
+        @"导入仅需一次，数据将保存至 ~/Library/Application Support/MetalRiq/GameData。";
     [intro addButtonWithTitle:@"选择镜像或文件夹…"];
     [intro addButtonWithTitle:@"退出"];
     if ([intro runModal] != NSAlertFirstButtonReturn)
@@ -208,7 +222,7 @@ bool PromptAndImportGameData(const std::string& dest_game_dir)
                                                            styleMask:NSWindowStyleMaskTitled
                                                              backing:NSBackingStoreBuffered
                                                                defer:NO];
-    progressWindow.title = @"正在导入 みんなのリズム天国 (SOMJ01)";
+    progressWindow.title = @"MetalRiq · 正在导入 SOMJ01";
     [progressWindow center];
 
     NSTextField* statusLabel = [NSTextField labelWithString:@"正在准备导入…"];

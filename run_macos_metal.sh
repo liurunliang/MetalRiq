@@ -17,6 +17,6 @@ exec "$ROOT_DIR/build/moderngekko/moderngekko-run" \
   --user-dir "$ROOT_DIR/build/user-dir" \
   --graphics Metal \
   --audio Cubeb \
-  --title "みんなのリズム天国 (SOMJ01 - Native ARM64 Recomp)" \
+  --title "MetalRiq (SOMJ01 - Native ARM64 Recomp)" \
   --no-mods \
   "$@"

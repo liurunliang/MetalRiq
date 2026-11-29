@@ -11,8 +11,8 @@ fi
 
 MODE="device"
 TEAM_ID=""
-BUNDLE_ID="dev.rhythmheavenwiiport.tvos"
-BUNDLE_GAME_DATA="${ROOT_DIR}/extracted/SOMJ01"
+BUNDLE_ID="dev.metalriq.tvos"
+BUNDLE_GAME_DATA=""
 DUMP_DIR=""
 PLACEHOLDER_LOGO=0
 ENABLE_TOPSHELF_EXT="ON"
@@ -59,11 +59,11 @@ fi
 if [[ "${MODE}" == "device" ]]; then
   SDK="appletvos"
   BUILD_DIR="${ROOT_DIR}/build/tvos-device"
-  APP_PATH="${BUILD_DIR}/Release-appletvos/RhythmHeavenWiiPort.app"
+  APP_PATH="${BUILD_DIR}/Release-appletvos/MetalRiq.app"
 else
   SDK="appletvsimulator"
   BUILD_DIR="${ROOT_DIR}/build/tvos-simulator"
-  APP_PATH="${BUILD_DIR}/Release-appletvsimulator/RhythmHeavenWiiPort.app"
+  APP_PATH="${BUILD_DIR}/Release-appletvsimulator/MetalRiq.app"
 fi
 
 if [[ "${CLEAN}" -eq 1 ]]; then
@@ -71,12 +71,16 @@ if [[ "${CLEAN}" -eq 1 ]]; then
 fi
 mkdir -p "${BUILD_DIR}/DerivedData"
 
-echo "=== Preparing tvOS AppIcon, Top Shelf & 16:9 Full-Screen Hero Assets ==="
+echo "=== Preparing tvOS AppIcon, Top Shelf, 16:9 Full-Screen Hero & Info.plist ==="
 LOGO_ARGS=(
   --platform tvos
   --dump-dir "${LOGO_DUMP_DIR}"
   --tvos-assets "${BUILD_DIR}/Assets.xcassets"
   --tvos-topshelf-dir "${BUILD_DIR}/TopShelfAssets"
+  --info-plist-in "${ROOT_DIR}/tvos/Info.plist"
+  --info-plist-out "${BUILD_DIR}/Info.plist"
+  --topshelf-plist-in "${ROOT_DIR}/tvos/TopShelfExtension/Info.plist"
+  --topshelf-plist-out "${BUILD_DIR}/TopShelfInfo.plist"
   --stamp "${BUILD_DIR}/.rhf-logo-stamp.json"
 )
 if [[ "${PLACEHOLDER_LOGO}" -eq 1 ]]; then
@@ -92,7 +96,7 @@ if [[ -f "${BUILD_DIR}/CMakeCache.txt" ]]; then
   fi
 fi
 
-if [[ ! -d "${BUILD_DIR}/RhythmHeavenWiiPort.xcodeproj" || ! -f "${BUILD_DIR}/CMakeCache.txt" || "${RECONFIGURE}" -eq 1 ]]; then
+if [[ ! -d "${BUILD_DIR}/MetalRiq.xcodeproj" || ! -f "${BUILD_DIR}/CMakeCache.txt" || "${RECONFIGURE}" -eq 1 ]]; then
   echo "=== Configuring tvOS (${MODE} / ${SDK}) with DEVELOPER_DIR=${DEVELOPER_DIR} ==="
   # Clear any partial/poisoned CMake cache before configuring so Release flags are never left empty.
   rm -rf "${BUILD_DIR}/CMakeCache.txt" "${BUILD_DIR}/CMakeFiles"
@@ -111,11 +115,11 @@ if [[ ! -d "${BUILD_DIR}/RhythmHeavenWiiPort.xcodeproj" || ! -f "${BUILD_DIR}/CM
     -DRHF_USE_DUMP_LOGO="${USE_DUMP_LOGO}" \
     -DRHF_TVOS_ENABLE_TOPSHELF_EXTENSION="${ENABLE_TOPSHELF_EXT}"
 else
-  if [[ -f "${BUILD_DIR}/CMakeFiles/RhythmHeavenWiiPort.dir/Info.plist" ]]; then
-    cp "${ROOT_DIR}/tvos/Info.plist" "${BUILD_DIR}/CMakeFiles/RhythmHeavenWiiPort.dir/Info.plist"
+  if [[ -f "${BUILD_DIR}/CMakeFiles/MetalRiq.dir/Info.plist" ]]; then
+    cp "${BUILD_DIR}/Info.plist" "${BUILD_DIR}/CMakeFiles/MetalRiq.dir/Info.plist"
   fi
   if [[ -f "${BUILD_DIR}/CMakeFiles/RHFTopShelfExtension.dir/Info.plist" ]]; then
-    cp "${ROOT_DIR}/tvos/TopShelfExtension/Info.plist" "${BUILD_DIR}/CMakeFiles/RHFTopShelfExtension.dir/Info.plist"
+    cp "${BUILD_DIR}/TopShelfInfo.plist" "${BUILD_DIR}/CMakeFiles/RHFTopShelfExtension.dir/Info.plist"
   fi
 fi
 
@@ -125,7 +129,7 @@ if ! grep -qE '^CMAKE_CXX_FLAGS_RELEASE:STRING=.*-O[123s]' "${BUILD_DIR}/CMakeCa
   exit 1
 fi
 
-echo "=== Building RhythmHeavenWiiPort (${SDK}, Release, arm64) ==="
+echo "=== Building MetalRiq (${SDK}, Release, arm64) ==="
 XCODE_SIGN_ARGS=(
   CODE_SIGNING_ALLOWED=NO
   CODE_SIGNING_REQUIRED=NO
@@ -141,8 +145,8 @@ if [[ -n "${TEAM_ID}" ]]; then
 fi
 
 xcodebuild \
-  -project "${BUILD_DIR}/RhythmHeavenWiiPort.xcodeproj" \
-  -scheme RhythmHeavenWiiPort \
+  -project "${BUILD_DIR}/MetalRiq.xcodeproj" \
+  -scheme MetalRiq \
   -configuration Release \
   -sdk "${SDK}" \
   -arch arm64 \
@@ -156,9 +160,9 @@ if [[ ! -d "${APP_PATH}" ]]; then
   exit 1
 fi
 
-BIN_PATH="${APP_PATH}/RhythmHeavenWiiPort"
+BIN_PATH="${APP_PATH}/MetalRiq"
 SIGN_IDENTITY=""
-ENTITLEMENTS_PATH="${BUILD_DIR}/build/RhythmHeavenWiiPort.build/Release-${SDK}/RhythmHeavenWiiPort.app.xcent"
+ENTITLEMENTS_PATH="${BUILD_DIR}/build/MetalRiq.build/Release-${SDK}/MetalRiq.app.xcent"
 if [[ -n "${TEAM_ID}" ]]; then
   CERT_DIR="$(mktemp -d)"
   if codesign -dv --extract-certificates="${CERT_DIR}/cert" "${APP_PATH}" >/dev/null 2>&1 && [[ -f "${CERT_DIR}/cert0" ]]; then
@@ -190,29 +194,29 @@ if [[ "${MODE}" == "device" ]]; then
       echo "ERROR: invalid extracted SOMJ01 directory: ${BUNDLE_GAME_DATA}" >&2
       exit 1
     fi
-    IPA_NAME="RhythmHeavenWiiPort-tvos-bundled-${IPA_SUFFIX}.ipa"
+    IPA_NAME="MetalRiq-tvos-bundled-${IPA_SUFFIX}.ipa"
     ZIP_LEVEL="-1"
   else
-    IPA_NAME="RhythmHeavenWiiPort-tvos-${IPA_SUFFIX}.ipa"
+    IPA_NAME="MetalRiq-tvos-${IPA_SUFFIX}.ipa"
     ZIP_LEVEL="-6"
   fi
   IPA_PATH="${BUILD_DIR}/${IPA_NAME}"
   STAGE_DIR="${BUILD_DIR}/ipa-stage"
   rm -rf "${STAGE_DIR}" "${IPA_PATH}"
   mkdir -p "${STAGE_DIR}/Payload"
-  cp -R "${APP_PATH}" "${STAGE_DIR}/Payload/RhythmHeavenWiiPort.app"
+  cp -R "${APP_PATH}" "${STAGE_DIR}/Payload/MetalRiq.app"
   if [[ -n "${BUNDLE_GAME_DATA}" ]]; then
     echo "=== Bundling personal game assets into tvOS IPA Payload (for personal sideload only) ==="
-    rm -rf "${STAGE_DIR}/Payload/RhythmHeavenWiiPort.app/GameData"
-    cp -R "${BUNDLE_GAME_DATA}" "${STAGE_DIR}/Payload/RhythmHeavenWiiPort.app/GameData"
+    rm -rf "${STAGE_DIR}/Payload/MetalRiq.app/GameData"
+    cp -R "${BUNDLE_GAME_DATA}" "${STAGE_DIR}/Payload/MetalRiq.app/GameData"
   else
-    rm -rf "${STAGE_DIR}/Payload/RhythmHeavenWiiPort.app/GameData"
+    rm -rf "${STAGE_DIR}/Payload/MetalRiq.app/GameData"
   fi
   if [[ -n "${TEAM_ID}" && -n "${SIGN_IDENTITY}" && -f "${ENTITLEMENTS_PATH}" ]]; then
     echo "=== Re-signing tvOS IPA Payload (${SIGN_IDENTITY}) ==="
     codesign --force --sign "${SIGN_IDENTITY}" --entitlements "${ENTITLEMENTS_PATH}" \
       --timestamp=none --generate-entitlement-der --strip-disallowed-xattrs \
-      "${STAGE_DIR}/Payload/RhythmHeavenWiiPort.app"
+      "${STAGE_DIR}/Payload/MetalRiq.app"
   fi
   (cd "${STAGE_DIR}" && zip "${ZIP_LEVEL}" -qry "${IPA_PATH}" Payload)
   rm -rf "${STAGE_DIR}"
@@ -221,4 +225,4 @@ fi
 
 echo "=== tvOS Build Complete ==="
 echo "App bundle : ${APP_PATH}"
-echo "Xcode proj : ${BUILD_DIR}/RhythmHeavenWiiPort.xcodeproj"
+echo "Xcode proj : ${BUILD_DIR}/MetalRiq.xcodeproj"

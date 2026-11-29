@@ -15,10 +15,17 @@
     return;
   }
 
+  NSString* title = [bundle objectForInfoDictionaryKey:@"RHFTopShelfTitle"];
+  if (![title isKindOfClass:[NSString class]] || title.length == 0)
+    title = @"MetalRiq";
+  NSString* subtitle = [bundle objectForInfoDictionaryKey:@"RHFTopShelfSubtitle"];
+  if (![subtitle isKindOfClass:[NSString class]] || subtitle.length == 0)
+    subtitle = @"SOMJ01 · Native Metal";
+
   TVTopShelfCarouselItem* item =
-      [[TVTopShelfCarouselItem alloc] initWithIdentifier:@"rhythm-heaven-fever-hero"];
-  item.title = @"みんなのリズム天国";
-  item.contextTitle = @"Rhythm Heaven Fever";
+      [[TVTopShelfCarouselItem alloc] initWithIdentifier:@"metalriq-hero"];
+  item.title = title;
+  item.contextTitle = subtitle;
 
   if (hero1x)
     [item setImageURL:hero1x forTraits:TVTopShelfItemImageTraitScreenScale1x];

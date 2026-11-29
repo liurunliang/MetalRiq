@@ -5,17 +5,17 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>ja</string>
 	<key>CFBundleDisplayName</key>
-	<string>Rhythm Heaven</string>
+	<string>MetalRiq</string>
 	<key>CFBundleExecutable</key>
-	<string>RhythmHeavenWiiPort</string>
+	<string>MetalRiq</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
-	<string>dev.rhythmheavenwiiport.macos</string>
+	<string>dev.metalriq.macos</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>RhythmHeavenWiiPort</string>
+	<string>MetalRiq</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

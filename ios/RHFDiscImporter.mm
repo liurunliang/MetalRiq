@@ -49,7 +49,7 @@ BOOL IsValidExtractedSOMJ01Dir(NSString* dirPath)
   NSArray<NSString*>* dirs =
       NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES);
   NSString* base = dirs.firstObject ?: NSTemporaryDirectory();
-  NSString* appDir = [base stringByAppendingPathComponent:@"RhythmHeavenWiiPort"];
+  NSString* appDir = [base stringByAppendingPathComponent:@"MetalRiq"];
   [[NSFileManager defaultManager] createDirectoryAtPath:appDir
                             withIntermediateDirectories:YES
                                              attributes:nil
@@ -255,7 +255,7 @@ BOOL IsValidExtractedSOMJ01Dir(NSString* dirPath)
                             emitProgress(0.15, @"正在校验已解包目录 (SOMJ01)…");
                             if (!IsValidExtractedSOMJ01Dir(readableURL.path))
                             {
-                              errMsg = @"该目录不是有效的日版《大家的节奏天国》(SOMJ01) 解包目录（缺少 sys/boot.bin、sys/main.dol 或 files/）。";
+                              errMsg = @"该目录不是有效的日版 SOMJ01 解包目录（缺少 sys/boot.bin、sys/main.dol 或 files/）。";
                               return;
                             }
                             emitProgress(0.40, @"正在复制游戏数据至应用沙盒…");
@@ -285,7 +285,7 @@ BOOL IsValidExtractedSOMJ01Dir(NSString* dirPath)
                             {
                               errMsg = [NSString
                                   stringWithFormat:
-                                      @"镜像版本不匹配：检测到 %s，但当前静态重编译包对应日版 %s（みんなのリズム天国）。",
+                                      @"镜像版本不匹配：检测到 %s，但当前静态重编译包仅支持日版 %s。",
                                       gameID.empty() ? "未知" : gameID.c_str(), kExpectedDiscID];
                               return;
                             }

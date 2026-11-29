@@ -45,7 +45,7 @@ BOOL IsValidBundledSOMJ01Dir(NSString* dirPath)
   NSArray<NSString*>* dirs =
       NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
   NSString* base = dirs.firstObject ?: NSTemporaryDirectory();
-  NSString* userDir = [base stringByAppendingPathComponent:@"RhythmHeavenWiiPort/UserDir"];
+  NSString* userDir = [base stringByAppendingPathComponent:@"MetalRiq/UserDir"];
   [[NSFileManager defaultManager] createDirectoryAtPath:userDir
                             withIntermediateDirectories:YES
                                              attributes:nil

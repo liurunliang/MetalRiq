@@ -5,6 +5,7 @@
 namespace rhf::macos
 {
 bool IsRunningInsideAppBundle();
+std::string GetAppDisplayName();
 std::string GetDefaultUserDirectory();
 std::string GetDefaultGameDataDirectory();
 std::string GetBundledGameDataDirectory();

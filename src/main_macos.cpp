@@ -42,10 +42,13 @@ int main(int argc, char** argv)
 {
   const bool in_app_bundle = rhf::macos::IsRunningInsideAppBundle();
 
+  const std::string app_display_name = rhf::macos::GetAppDisplayName();
+
   moderngekko::RuntimeConfig config;
   config.graphics.backend = "Metal";
   config.audio.backend = "Cubeb";
-  config.window_title = "みんなのリズム天国 (SOMJ01 - Zero-JIT Static)";
+  config.window_title =
+      in_app_bundle ? app_display_name : (app_display_name + " (SOMJ01 - Zero-JIT Static)");
   config.allow_interpreter = false;
   config.hash_assets = false;
   // Enable Dolphin's Wii input overrider so native macOS GameController (Xbox/PS/Switch 1P)

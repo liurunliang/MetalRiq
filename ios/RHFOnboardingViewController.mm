@@ -30,8 +30,12 @@
   stack.translatesAutoresizingMaskIntoConstraints = NO;
   [self.view addSubview:stack];
 
+  NSString* appName = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CFBundleDisplayName"];
+  if (![appName isKindOfClass:[NSString class]] || appName.length == 0)
+    appName = @"MetalRiq";
+
   self.titleLabel = [[UILabel alloc] init];
-  self.titleLabel.text = @"みんなのリズム天国 · iOS";
+  self.titleLabel.text = [NSString stringWithFormat:@"%@ · iOS", appName];
   self.titleLabel.textColor = [UIColor whiteColor];
   self.titleLabel.font = [UIFont systemFontOfSize:26.0 weight:UIFontWeightHeavy];
   self.titleLabel.textAlignment = NSTextAlignmentCenter;
@@ -39,8 +43,8 @@
 
   self.subtitleLabel = [[UILabel alloc] init];
   self.subtitleLabel.text =
-      @"零 JIT 原生静态重编译版 (SOMJ01)\n"
-      @"请导入你合法备份的日版《大家的节奏天国》Wii 镜像（.rvz / .iso / .wbfs）或已解包目录。\n"
+      @"零 JIT 原生静态重编译运行时 (SOMJ01)\n"
+      @"请导入你合法备份的日版 SOMJ01 光盘镜像（.rvz / .iso / .wbfs）或已解包目录。\n"
       @"你也可以通过「文件」App 或 Finder 将镜像拖入本应用的文稿目录。";
   self.subtitleLabel.textColor = [[UIColor whiteColor] colorWithAlphaComponent:0.78];
   self.subtitleLabel.font = [UIFont systemFontOfSize:14.0 weight:UIFontWeightRegular];

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(RhythmHeavenWiiPort LANGUAGES C CXX OBJCXX)
+project(MetalRiq LANGUAGES C CXX OBJCXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -54,9 +54,9 @@ set(RHF_GAME_ID "SOMJ01" CACHE STRING "Target Wii Disc ID")
 set(RHF_GENERATED_DIR "" CACHE PATH "DolRecomp generated/ directory (generated.h, generated_smc.txt, main.dol, chunks/)")
 set(RHF_DUMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/extracted/${RHF_GAME_ID}" CACHE PATH "Extracted SOMJ01 Wii dump directory for build-time logo extraction")
 option(RHF_USE_DUMP_LOGO "Extract official logo & Top Shelf artwork from local SOMJ01 dump into build/" ON)
-set(RHF_IOS_BUNDLE_ID "dev.rhythmheavenwiiport.app" CACHE STRING "iOS CFBundleIdentifier")
+set(RHF_IOS_BUNDLE_ID "dev.metalriq.app" CACHE STRING "iOS CFBundleIdentifier")
 set(RHF_IOS_DEPLOYMENT_TARGET "16.0" CACHE STRING "Minimum iOS deployment target")
-set(RHF_TVOS_BUNDLE_ID "dev.rhythmheavenwiiport.tvos" CACHE STRING "tvOS CFBundleIdentifier")
+set(RHF_TVOS_BUNDLE_ID "dev.metalriq.tvos" CACHE STRING "tvOS CFBundleIdentifier")
 set(RHF_TVOS_DEPLOYMENT_TARGET "16.0" CACHE STRING "Minimum tvOS deployment target")
 option(RHF_TVOS_ENABLE_TOPSHELF_EXTENSION "Build and embed tvOS full-screen TVTopShelfExtension (.appex)" ON)
 
@@ -94,6 +94,7 @@ add_subdirectory(refs/ModernGekko/vendor/dolphin/module-template "${CMAKE_CURREN
 if(IOS)
   set(RHF_IOS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ios")
   set(RHF_IOS_ASSETS "${CMAKE_CURRENT_BINARY_DIR}/Assets.xcassets")
+  set(RHF_IOS_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/Info.plist")
   set(RHF_IOS_PRIVACY "${RHF_IOS_DIR}/PrivacyInfo.xcprivacy")
 
   set(_rhf_ios_logo_args
@@ -101,6 +102,8 @@ if(IOS)
     --platform ios
     --dump-dir "${RHF_DUMP_DIR}"
     --ios-assets "${RHF_IOS_ASSETS}"
+    --info-plist-in "${RHF_IOS_DIR}/Info.plist"
+    --info-plist-out "${RHF_IOS_INFO_PLIST}"
     --stamp "${CMAKE_CURRENT_BINARY_DIR}/.rhf-logo-stamp.json"
   )
   if(NOT RHF_USE_DUMP_LOGO)
@@ -114,7 +117,7 @@ if(IOS)
     message(FATAL_ERROR "tools/extract_logo.py failed for iOS (exit ${_rhf_ios_logo_rc})")
   endif()
 
-  add_executable(RhythmHeavenWiiPort MACOSX_BUNDLE
+  add_executable(MetalRiq MACOSX_BUNDLE
     "${RHF_IOS_DIR}/main.mm"
     "${RHF_IOS_DIR}/RHFAppDelegate.h"
     "${RHF_IOS_DIR}/RHFAppDelegate.mm"
@@ -142,20 +145,20 @@ if(IOS)
     "${RHF_IOS_PRIVACY}"
   )
 
-  target_include_directories(RhythmHeavenWiiPort PRIVATE
+  target_include_directories(MetalRiq PRIVATE
     "${RHF_IOS_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/refs/ModernGekko/vendor/dolphin/Source/Core"
   )
 
-  target_compile_definitions(RhythmHeavenWiiPort PRIVATE
+  target_compile_definitions(MetalRiq PRIVATE
     FMT_EXCEPTIONS=0
   )
 
-  target_compile_options(RhythmHeavenWiiPort PRIVATE
+  target_compile_options(MetalRiq PRIVATE
     -fobjc-arc
   )
 
-  target_link_libraries(RhythmHeavenWiiPort PRIVATE
+  target_link_libraries(MetalRiq PRIVATE
     ModernGekko::Runtime
     "g${RHF_GAME_ID}_recomp"
     discio
@@ -177,8 +180,8 @@ if(IOS)
     PROPERTIES MACOSX_PACKAGE_LOCATION Resources
   )
 
-  set_target_properties(RhythmHeavenWiiPort PROPERTIES
-    MACOSX_BUNDLE_INFO_PLIST "${RHF_IOS_DIR}/Info.plist"
+  set_target_properties(MetalRiq PROPERTIES
+    MACOSX_BUNDLE_INFO_PLIST "${RHF_IOS_INFO_PLIST}"
     XCODE_ATTRIBUTE_ARCHS "arm64"
     XCODE_ATTRIBUTE_ONLY_ACTIVE_ARCH "NO"
     XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "AppIcon"
@@ -196,10 +199,10 @@ if(IOS)
   )
 
   # Bundle Dolphin Data/Sys at <App>.app/Sys (matches FileUtil.cpp SYSDATA_DIR="Sys" on iOS).
-  add_custom_command(TARGET RhythmHeavenWiiPort POST_BUILD
+  add_custom_command(TARGET MetalRiq POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_CURRENT_SOURCE_DIR}/refs/ModernGekko/vendor/dolphin/Data/Sys"
-            "$<TARGET_BUNDLE_CONTENT_DIR:RhythmHeavenWiiPort>/Sys"
+            "$<TARGET_BUNDLE_CONTENT_DIR:MetalRiq>/Sys"
     COMMENT "Copying Dolphin Sys data into iOS app bundle"
   )
 elseif(RHF_TVOS)
@@ -207,6 +210,8 @@ elseif(RHF_TVOS)
   set(RHF_SHARED_APPLE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ios")
   set(RHF_TVOS_ASSETS "${CMAKE_CURRENT_BINARY_DIR}/Assets.xcassets")
   set(RHF_TVOS_TOPSHELF_DIR "${CMAKE_CURRENT_BINARY_DIR}/TopShelfAssets")
+  set(RHF_TVOS_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/Info.plist")
+  set(RHF_TVOS_TOPSHELF_INFO_PLIST "${CMAKE_CURRENT_BINARY_DIR}/TopShelfInfo.plist")
   set(RHF_TVOS_SETTINGS_BUNDLE "${RHF_TVOS_DIR}/Settings.bundle")
   set(RHF_TVOS_PRIVACY "${RHF_SHARED_APPLE_DIR}/PrivacyInfo.xcprivacy")
 
@@ -216,6 +221,10 @@ elseif(RHF_TVOS)
     --dump-dir "${RHF_DUMP_DIR}"
     --tvos-assets "${RHF_TVOS_ASSETS}"
     --tvos-topshelf-dir "${RHF_TVOS_TOPSHELF_DIR}"
+    --info-plist-in "${RHF_TVOS_DIR}/Info.plist"
+    --info-plist-out "${RHF_TVOS_INFO_PLIST}"
+    --topshelf-plist-in "${RHF_TVOS_DIR}/TopShelfExtension/Info.plist"
+    --topshelf-plist-out "${RHF_TVOS_TOPSHELF_INFO_PLIST}"
     --stamp "${CMAKE_CURRENT_BINARY_DIR}/.rhf-logo-stamp.json"
   )
   if(NOT RHF_USE_DUMP_LOGO)
@@ -229,7 +238,7 @@ elseif(RHF_TVOS)
     message(FATAL_ERROR "tools/extract_logo.py failed for tvOS (exit ${_rhf_tvos_logo_rc})")
   endif()
 
-  add_executable(RhythmHeavenWiiPort MACOSX_BUNDLE
+  add_executable(MetalRiq MACOSX_BUNDLE
     "${RHF_TVOS_DIR}/main.mm"
     "${RHF_TVOS_DIR}/RHFTVAppDelegate.h"
     "${RHF_TVOS_DIR}/RHFTVAppDelegate.mm"
@@ -254,21 +263,21 @@ elseif(RHF_TVOS)
     "${RHF_TVOS_PRIVACY}"
   )
 
-  target_include_directories(RhythmHeavenWiiPort PRIVATE
+  target_include_directories(MetalRiq PRIVATE
     "${RHF_TVOS_DIR}"
     "${RHF_SHARED_APPLE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/refs/ModernGekko/vendor/dolphin/Source/Core"
   )
 
-  target_compile_definitions(RhythmHeavenWiiPort PRIVATE
+  target_compile_definitions(MetalRiq PRIVATE
     FMT_EXCEPTIONS=0
   )
 
-  target_compile_options(RhythmHeavenWiiPort PRIVATE
+  target_compile_options(MetalRiq PRIVATE
     -fobjc-arc
   )
 
-  target_link_libraries(RhythmHeavenWiiPort PRIVATE
+  target_link_libraries(MetalRiq PRIVATE
     ModernGekko::Runtime
     "g${RHF_GAME_ID}_recomp"
     ZLIB::ZLIB
@@ -290,8 +299,8 @@ elseif(RHF_TVOS)
     PROPERTIES MACOSX_PACKAGE_LOCATION Resources
   )
 
-  set_target_properties(RhythmHeavenWiiPort PROPERTIES
-    MACOSX_BUNDLE_INFO_PLIST "${RHF_TVOS_DIR}/Info.plist"
+  set_target_properties(MetalRiq PROPERTIES
+    MACOSX_BUNDLE_INFO_PLIST "${RHF_TVOS_INFO_PLIST}"
     XCODE_ATTRIBUTE_ARCHS "arm64"
     XCODE_ATTRIBUTE_ONLY_ACTIVE_ARCH "NO"
     XCODE_ATTRIBUTE_ASSETCATALOG_COMPILER_APPICON_NAME "App Icon & Top Shelf Image"
@@ -308,10 +317,10 @@ elseif(RHF_TVOS)
   )
 
   # Bundle Dolphin Data/Sys at <App>.app/Sys (matches FileUtil.cpp SYSDATA_DIR="Sys" on tvOS).
-  add_custom_command(TARGET RhythmHeavenWiiPort POST_BUILD
+  add_custom_command(TARGET MetalRiq POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_CURRENT_SOURCE_DIR}/refs/ModernGekko/vendor/dolphin/Data/Sys"
-            "$<TARGET_BUNDLE_CONTENT_DIR:RhythmHeavenWiiPort>/Sys"
+            "$<TARGET_BUNDLE_CONTENT_DIR:MetalRiq>/Sys"
     COMMENT "Copying Dolphin Sys data into tvOS app bundle"
   )
 
@@ -353,7 +362,7 @@ elseif(RHF_TVOS)
 
     set_target_properties(RHFTopShelfExtension PROPERTIES
       XCODE_PRODUCT_TYPE "com.apple.product-type.app-extension"
-      MACOSX_BUNDLE_INFO_PLIST "${RHF_TVOS_TOPSHELF_SRC_DIR}/Info.plist"
+      MACOSX_BUNDLE_INFO_PLIST "${RHF_TVOS_TOPSHELF_INFO_PLIST}"
       XCODE_ATTRIBUTE_WRAPPER_EXTENSION "appex"
       XCODE_ATTRIBUTE_ARCHS "arm64"
       XCODE_ATTRIBUTE_ONLY_ACTIVE_ARCH "NO"
@@ -372,8 +381,8 @@ elseif(RHF_TVOS)
       XCODE_ATTRIBUTE_LD_RUNPATH_SEARCH_PATHS "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks"
     )
 
-    add_dependencies(RhythmHeavenWiiPort RHFTopShelfExtension)
-    set_target_properties(RhythmHeavenWiiPort PROPERTIES
+    add_dependencies(MetalRiq RHFTopShelfExtension)
+    set_target_properties(MetalRiq PROPERTIES
       XCODE_EMBED_APP_EXTENSIONS RHFTopShelfExtension
       XCODE_EMBED_APP_EXTENSIONS_CODE_SIGN_ON_COPY ON
       XCODE_EMBED_APP_EXTENSIONS_REMOVE_HEADERS_ON_COPY ON
@@ -382,7 +391,7 @@ elseif(RHF_TVOS)
 else()
   set(RHF_SHARED_APPLE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/ios")
 
-  add_executable(RhythmHeavenWiiPort
+  add_executable(MetalRiq
     src/main_macos.cpp
     src/macos_host_bridge.h
     src/macos_host_bridge.mm
@@ -406,13 +415,13 @@ else()
     PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
   )
 
-  target_include_directories(RhythmHeavenWiiPort PRIVATE
+  target_include_directories(MetalRiq PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${RHF_SHARED_APPLE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/refs/ModernGekko/vendor/dolphin/Source/Core"
   )
 
-  target_link_libraries(RhythmHeavenWiiPort PRIVATE
+  target_link_libraries(MetalRiq PRIVATE
     ModernGekko::Runtime
     "g${RHF_GAME_ID}_recomp"
     discio
@@ -423,10 +432,10 @@ else()
   )
 
   # Copy Dolphin Data/Sys beside the standalone binary so it runs self-contained.
-  add_custom_command(TARGET RhythmHeavenWiiPort POST_BUILD
+  add_custom_command(TARGET MetalRiq POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_CURRENT_SOURCE_DIR}/refs/ModernGekko/vendor/dolphin/Data/Sys"
-            "$<TARGET_FILE_DIR:RhythmHeavenWiiPort>/Sys"
-    COMMENT "Copying Dolphin Sys data beside RhythmHeavenWiiPort"
+            "$<TARGET_FILE_DIR:MetalRiq>/Sys"
+    COMMENT "Copying Dolphin Sys data beside MetalRiq"
   )
 endif()

@@ -22,7 +22,7 @@ typedef void (^RHFImportCompletionHandler)(BOOL success, NSString* _Nullable err
 + (nullable NSURL*)findCandidateInDocumentsDirectory;
 
 /// Imports a user-supplied Wii disc image (.rvz/.iso/.wbfs/.gcz/.wia) or extracted SOMJ01 folder
-/// atomically into Library/Application Support/RhythmHeavenWiiPort/GameData.
+/// atomically into Library/Application Support/MetalRiq/GameData.
 + (void)importFromURL:(NSURL*)sourceURL
              progress:(RHFImportProgressHandler)progressHandler
            completion:(RHFImportCompletionHandler)completionHandler;

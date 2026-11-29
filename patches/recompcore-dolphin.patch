@@ -260,7 +260,7 @@ index 0000000..83f6eac
 --- /dev/null
 +++ b/Source/Core/AudioCommon/CoreAudioIOSStream.cpp
 @@ -0,0 +1,168 @@
-+// Copyright 2026 RhythmHeavenWiiPort contributors
++// Copyright 2026 MetalRiq contributors
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
 +#include "AudioCommon/CoreAudioIOSStream.h"
@@ -434,7 +434,7 @@ index 0000000..81bb37f
 --- /dev/null
 +++ b/Source/Core/AudioCommon/CoreAudioIOSStream.h
 @@ -0,0 +1,37 @@
-+// Copyright 2026 RhythmHeavenWiiPort contributors
++// Copyright 2026 MetalRiq contributors
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
 +#pragma once
@@ -1584,7 +1584,7 @@ index 0000000..5fdc94b
 --- /dev/null
 +++ b/Source/Core/DolphinNoGUI/PlatformIOS.cpp
 @@ -0,0 +1,55 @@
-+// Copyright 2026 RhythmHeavenWiiPort contributors
++// Copyright 2026 MetalRiq contributors
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
 +#include <chrono>

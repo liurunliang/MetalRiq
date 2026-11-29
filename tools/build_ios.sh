@@ -11,7 +11,7 @@ fi
 
 MODE="device"
 TEAM_ID=""
-BUNDLE_ID="dev.rhythmheavenwiiport.app"
+BUNDLE_ID="dev.metalriq.app"
 BUNDLE_GAME_DATA=""
 DUMP_DIR=""
 PLACEHOLDER_LOGO=0
@@ -56,11 +56,11 @@ fi
 if [[ "${MODE}" == "device" ]]; then
   SDK="iphoneos"
   BUILD_DIR="${ROOT_DIR}/build/ios-device"
-  APP_PATH="${BUILD_DIR}/Release-iphoneos/RhythmHeavenWiiPort.app"
+  APP_PATH="${BUILD_DIR}/Release-iphoneos/MetalRiq.app"
 else
   SDK="iphonesimulator"
   BUILD_DIR="${ROOT_DIR}/build/ios-simulator"
-  APP_PATH="${BUILD_DIR}/Release-iphonesimulator/RhythmHeavenWiiPort.app"
+  APP_PATH="${BUILD_DIR}/Release-iphonesimulator/MetalRiq.app"
 fi
 
 if [[ "${CLEAN}" -eq 1 ]]; then
@@ -68,11 +68,13 @@ if [[ "${CLEAN}" -eq 1 ]]; then
 fi
 mkdir -p "${BUILD_DIR}/DerivedData"
 
-echo "=== Preparing iOS AppIcon Assets.xcassets ==="
+echo "=== Preparing iOS AppIcon Assets.xcassets & Info.plist ==="
 LOGO_ARGS=(
   --platform ios
   --dump-dir "${LOGO_DUMP_DIR}"
   --ios-assets "${BUILD_DIR}/Assets.xcassets"
+  --info-plist-in "${ROOT_DIR}/ios/Info.plist"
+  --info-plist-out "${BUILD_DIR}/Info.plist"
   --stamp "${BUILD_DIR}/.rhf-logo-stamp.json"
 )
 if [[ "${PLACEHOLDER_LOGO}" -eq 1 ]]; then
@@ -85,7 +87,7 @@ if [[ -f "${BUILD_DIR}/CMakeCache.txt" ]] && ! grep -q '^RHF_USE_DUMP_LOGO:' "${
   RECONFIGURE=1
 fi
 
-if [[ ! -d "${BUILD_DIR}/RhythmHeavenWiiPort.xcodeproj" || ! -f "${BUILD_DIR}/CMakeCache.txt" || "${RECONFIGURE}" -eq 1 ]]; then
+if [[ ! -d "${BUILD_DIR}/MetalRiq.xcodeproj" || ! -f "${BUILD_DIR}/CMakeCache.txt" || "${RECONFIGURE}" -eq 1 ]]; then
   echo "=== Configuring iOS (${MODE} / ${SDK}) with DEVELOPER_DIR=${DEVELOPER_DIR} ==="
   # Clear any partial/poisoned CMake cache before configuring so Release flags are never left empty.
   rm -rf "${BUILD_DIR}/CMakeCache.txt" "${BUILD_DIR}/CMakeFiles"
@@ -102,8 +104,8 @@ if [[ ! -d "${BUILD_DIR}/RhythmHeavenWiiPort.xcodeproj" || ! -f "${BUILD_DIR}/CM
     -DRHF_IOS_BUNDLE_ID="${BUNDLE_ID}" \
     -DRHF_DUMP_DIR="${LOGO_DUMP_DIR}" \
     -DRHF_USE_DUMP_LOGO="${USE_DUMP_LOGO}"
-elif [[ -f "${BUILD_DIR}/CMakeFiles/RhythmHeavenWiiPort.dir/Info.plist" ]]; then
-  cp "${ROOT_DIR}/ios/Info.plist" "${BUILD_DIR}/CMakeFiles/RhythmHeavenWiiPort.dir/Info.plist"
+elif [[ -f "${BUILD_DIR}/CMakeFiles/MetalRiq.dir/Info.plist" ]]; then
+  cp "${BUILD_DIR}/Info.plist" "${BUILD_DIR}/CMakeFiles/MetalRiq.dir/Info.plist"
 fi
 
 if ! grep -qE '^CMAKE_CXX_FLAGS_RELEASE:STRING=.*-O[123s]' "${BUILD_DIR}/CMakeCache.txt" || \
@@ -112,7 +114,7 @@ if ! grep -qE '^CMAKE_CXX_FLAGS_RELEASE:STRING=.*-O[123s]' "${BUILD_DIR}/CMakeCa
   exit 1
 fi
 
-echo "=== Building RhythmHeavenWiiPort (${SDK}, Release, arm64) ==="
+echo "=== Building MetalRiq (${SDK}, Release, arm64) ==="
 XCODE_SIGN_ARGS=(
   CODE_SIGNING_ALLOWED=NO
   CODE_SIGNING_REQUIRED=NO
@@ -121,6 +123,7 @@ XCODE_SIGN_ARGS=(
 )
 if [[ -n "${TEAM_ID}" ]]; then
   XCODE_SIGN_ARGS=(
+    -allowProvisioningUpdates
     CODE_SIGNING_ALLOWED=YES
     CODE_SIGN_STYLE=Automatic
     DEVELOPMENT_TEAM="${TEAM_ID}"
@@ -128,8 +131,8 @@ if [[ -n "${TEAM_ID}" ]]; then
 fi
 
 xcodebuild \
-  -project "${BUILD_DIR}/RhythmHeavenWiiPort.xcodeproj" \
-  -scheme RhythmHeavenWiiPort \
+  -project "${BUILD_DIR}/MetalRiq.xcodeproj" \
+  -scheme MetalRiq \
   -configuration Release \
   -sdk "${SDK}" \
   -arch arm64 \
@@ -144,9 +147,30 @@ if [[ ! -d "${APP_PATH}" ]]; then
 fi
 
 # Strip local debug symbols (keeping minimal Mach-O export/audit symbols intact with -S)
-BIN_PATH="${APP_PATH}/RhythmHeavenWiiPort"
+BIN_PATH="${APP_PATH}/MetalRiq"
+SIGN_IDENTITY=""
+ENTITLEMENTS_PATH="${BUILD_DIR}/build/MetalRiq.build/Release-${SDK}/MetalRiq.app.xcent"
+if [[ -n "${TEAM_ID}" ]]; then
+  CERT_DIR="$(mktemp -d)"
+  if codesign -dv --extract-certificates="${CERT_DIR}/cert" "${APP_PATH}" >/dev/null 2>&1 && [[ -f "${CERT_DIR}/cert0" ]]; then
+    SIGN_IDENTITY="$(openssl x509 -inform DER -in "${CERT_DIR}/cert0" -noout -fingerprint -sha1 | awk -F= '{gsub(/:/, "", $2); print $2}')"
+  fi
+  rm -rf "${CERT_DIR}"
+  if [[ -z "${SIGN_IDENTITY}" ]]; then
+    SIGN_AUTHORITY="$(codesign -dvv "${APP_PATH}" 2>&1 | awk -F= '/^Authority=/ && !found {print $2; found=1}')"
+    if [[ -n "${SIGN_AUTHORITY}" ]]; then
+      SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | awk -v auth="\"${SIGN_AUTHORITY}\"" 'index($0, auth) && !found {print $2; found=1}')"
+    fi
+    SIGN_IDENTITY="${SIGN_IDENTITY:-${SIGN_AUTHORITY}}"
+  fi
+fi
 echo "=== Stripping debug symbols (-S) on ${BIN_PATH} ==="
 xcrun strip -S "${BIN_PATH}"
+if [[ -n "${TEAM_ID}" && -n "${SIGN_IDENTITY}" && -f "${ENTITLEMENTS_PATH}" ]]; then
+  echo "=== Re-signing iOS app bundle (${SIGN_IDENTITY}) ==="
+  codesign --force --sign "${SIGN_IDENTITY}" --entitlements "${ENTITLEMENTS_PATH}" \
+    --timestamp=none --generate-entitlement-der --strip-disallowed-xattrs "${APP_PATH}"
+fi
 
 if [[ "${MODE}" == "device" ]]; then
   IPA_SUFFIX="unsigned"
@@ -158,24 +182,30 @@ if [[ "${MODE}" == "device" ]]; then
       echo "ERROR: invalid extracted SOMJ01 directory for --bundle-game-data: ${BUNDLE_GAME_DATA}" >&2
       exit 1
     fi
-    IPA_NAME="RhythmHeavenWiiPort-bundled-${IPA_SUFFIX}.ipa"
+    IPA_NAME="MetalRiq-bundled-${IPA_SUFFIX}.ipa"
     ZIP_LEVEL="-1"
   else
-    IPA_NAME="RhythmHeavenWiiPort-${IPA_SUFFIX}.ipa"
+    IPA_NAME="MetalRiq-${IPA_SUFFIX}.ipa"
     ZIP_LEVEL="-6"
   fi
   IPA_PATH="${BUILD_DIR}/${IPA_NAME}"
   STAGE_DIR="${BUILD_DIR}/ipa-stage"
   rm -rf "${STAGE_DIR}" "${IPA_PATH}"
   mkdir -p "${STAGE_DIR}/Payload"
-  cp -R "${APP_PATH}" "${STAGE_DIR}/Payload/RhythmHeavenWiiPort.app"
+  cp -R "${APP_PATH}" "${STAGE_DIR}/Payload/MetalRiq.app"
   if [[ -n "${BUNDLE_GAME_DATA}" ]]; then
     echo "=== Bundling personal game assets into IPA Payload (for personal sideload only) ==="
-    rm -rf "${STAGE_DIR}/Payload/RhythmHeavenWiiPort.app/GameData"
-    cp -R "${BUNDLE_GAME_DATA}" "${STAGE_DIR}/Payload/RhythmHeavenWiiPort.app/GameData"
+    rm -rf "${STAGE_DIR}/Payload/MetalRiq.app/GameData"
+    cp -R "${BUNDLE_GAME_DATA}" "${STAGE_DIR}/Payload/MetalRiq.app/GameData"
   else
     # Keep ${APP_PATH}/GameData untouched on disk; only omit GameData from the clean BYOD IPA stage.
-    rm -rf "${STAGE_DIR}/Payload/RhythmHeavenWiiPort.app/GameData"
+    rm -rf "${STAGE_DIR}/Payload/MetalRiq.app/GameData"
+  fi
+  if [[ -n "${TEAM_ID}" && -n "${SIGN_IDENTITY}" && -f "${ENTITLEMENTS_PATH}" ]]; then
+    echo "=== Re-signing iOS IPA Payload (${SIGN_IDENTITY}) ==="
+    codesign --force --sign "${SIGN_IDENTITY}" --entitlements "${ENTITLEMENTS_PATH}" \
+      --timestamp=none --generate-entitlement-der --strip-disallowed-xattrs \
+      "${STAGE_DIR}/Payload/MetalRiq.app"
   fi
   (cd "${STAGE_DIR}" && zip "${ZIP_LEVEL}" -qry "${IPA_PATH}" Payload)
   rm -rf "${STAGE_DIR}"
@@ -184,4 +214,4 @@ fi
 
 echo "=== Build Complete ==="
 echo "App bundle : ${APP_PATH}"
-echo "Xcode proj : ${BUILD_DIR}/RhythmHeavenWiiPort.xcodeproj"
+echo "Xcode proj : ${BUILD_DIR}/MetalRiq.xcodeproj"

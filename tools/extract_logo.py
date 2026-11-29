@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """
-Extract and compose official Rhythm Heaven Fever (SOMJ01) app icons, tvOS
-parallax layers, static Top Shelf banners, and 16:9 full-screen Top Shelf hero
-artwork directly from a user's local extracted Wii disc dump (or fall back to
-clean-room placeholder assets when no dump is present / --placeholder is set).
+Extract and compose local SOMJ01 app icons, localized app display name (from
+opening.bnr IMET / sys/boot.bin), tvOS parallax layers, static Top Shelf
+banners, and 16:9 full-screen Top Shelf hero artwork directly from a user's
+local extracted Wii disc dump (or fall back to clean-room MetalRiq placeholder
+assets when no dump is present / --placeholder is set).
 
 Uses only Python stdlib + macOS system frameworks (CoreGraphics / ImageIO).
 Generated copyrighted outputs must stay under build/ (gitignored).
@@ -14,12 +15,16 @@ import ctypes
 import hashlib
 import json
 import math
+import plistlib
 import shutil
 import struct
 import sys
 import zlib
 from pathlib import Path
 from typing import Optional
+
+DEFAULT_DISPLAY_NAME = "MetalRiq"
+DEFAULT_SUBTITLE = "SOMJ01 · Native Metal"
 
 
 # ==============================================================================
@@ -1202,6 +1207,86 @@ def generate_tvos_assets(
 
 
 # ==============================================================================
+# Wii Disc Title Extraction (opening.bnr IMET / sys/boot.bin) & Plist Generation
+# ==============================================================================
+
+def extract_disc_titles(dump_dir: Path) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """Extract (primary_title, subtitle, disc_id) from a local extracted Wii dump."""
+    disc_id: Optional[str] = None
+    boot_title: Optional[str] = None
+
+    boot_path = dump_dir / "sys/boot.bin"
+    if boot_path.is_file():
+        boot = boot_path.read_bytes()
+        if len(boot) >= 0x60:
+            raw_id = boot[:6].decode("ascii", errors="ignore").strip("\x00").strip()
+            if raw_id:
+                disc_id = raw_id
+            raw_bt = boot[0x20:0x60].split(b"\x00", 1)[0].decode("utf-8", errors="ignore").strip()
+            if raw_bt:
+                boot_title = raw_bt
+
+    bnr_path = dump_dir / "files/opening.bnr"
+    if bnr_path.is_file():
+        bnr = bnr_path.read_bytes()
+        imet_off = bnr.find(b"IMET", 0, min(len(bnr), 0x400))
+        if imet_off != -1 and imet_off + 0x1C + 10 * 84 <= len(bnr):
+            slots: list[Optional[str]] = []
+            base = imet_off + 0x1C
+            for i in range(10):
+                raw = bnr[base + i * 84 : base + (i + 1) * 84]
+                parts = [p.strip() for p in raw.decode("utf-16-be", errors="ignore").split("\x00") if p.strip()]
+                slots.append(" ".join(parts) if parts else None)
+
+            region = disc_id[3] if (disc_id and len(disc_id) >= 4) else ""
+            if region == "J":
+                order = [0, 1, 7, 8, 9, 2, 3, 4, 5, 6]
+            elif region == "K":
+                order = [9, 1, 0, 7, 8, 2, 3, 4, 5, 6]
+            elif region in ("W", "C"):
+                order = [8, 7, 1, 0, 9, 2, 3, 4, 5, 6]
+            else:
+                order = [1, 0, 2, 3, 4, 5, 6, 7, 8, 9]
+
+            primary = next((slots[i] for i in order if slots[i]), None)
+            if primary:
+                english = slots[1]
+                subtitle = english if (english and english != primary) else (disc_id or DEFAULT_DISPLAY_NAME)
+                return primary, subtitle, disc_id
+
+    if boot_title:
+        return boot_title, (disc_id or DEFAULT_DISPLAY_NAME), disc_id
+
+    return None, None, disc_id
+
+
+def resolve_branding(use_dump: bool, dump_dir: Path, override_name: Optional[str]) -> tuple[str, str]:
+    if override_name and override_name.strip():
+        return override_name.strip(), DEFAULT_SUBTITLE
+    if use_dump:
+        title, subtitle, disc_id = extract_disc_titles(dump_dir)
+        if title:
+            return title, (subtitle or disc_id or DEFAULT_SUBTITLE)
+    return DEFAULT_DISPLAY_NAME, DEFAULT_SUBTITLE
+
+
+def write_bytes_if_changed(path: Path, data: bytes) -> bool:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.is_file() and path.read_bytes() == data:
+        return False
+    path.write_bytes(data)
+    return True
+
+
+def write_branded_plist(template_path: Path, out_path: Path, updates: dict) -> bool:
+    with template_path.open("rb") as fp:
+        plist_data = plistlib.load(fp)
+    plist_data.update(updates)
+    encoded = plistlib.dumps(plist_data, fmt=plistlib.FMT_XML, sort_keys=True)
+    return write_bytes_if_changed(out_path, encoded)
+
+
+# ==============================================================================
 # Stamp / Up-to-date Caching & CLI Entrypoint
 # ==============================================================================
 
@@ -1209,7 +1294,7 @@ def compute_stamp(mode: str, dump_dir: Optional[Path]) -> dict:
     script_hash = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:16]
     info: dict = {"script": script_hash, "mode": mode}
     if mode == "dump" and dump_dir is not None:
-        for rel in ("files/content2/layout/layout_title.szs", "files/opening.bnr"):
+        for rel in ("files/content2/layout/layout_title.szs", "files/opening.bnr", "sys/boot.bin"):
             p = dump_dir / rel
             if p.is_file():
                 st = p.stat()
@@ -1232,7 +1317,7 @@ def is_stamp_fresh(stamp_path: Path, expected: dict, required_paths: list[Path])
 def main() -> int:
     root_dir = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(
-        description="Extract Rhythm Heaven Fever (SOMJ01) logo & Top Shelf assets from local Wii dump."
+        description="Extract local SOMJ01 logo, display name & Top Shelf assets from local Wii dump."
     )
     parser.add_argument(
         "--platform",
@@ -1249,13 +1334,24 @@ def main() -> int:
     parser.add_argument(
         "--placeholder",
         action="store_true",
-        help="Force clean-room placeholder artwork (for clean BYOD distribution).",
+        help="Force clean-room placeholder artwork & MetalRiq display name (for clean BYOD distribution).",
+    )
+    parser.add_argument(
+        "--display-name",
+        type=str,
+        default=None,
+        help="Optional explicit app display name override (defaults to opening.bnr IMET title or MetalRiq).",
     )
     parser.add_argument("--force", action="store_true", help="Regenerate even if cache stamp matches.")
     parser.add_argument("--macos-icns", type=Path, default=root_dir / "build/macos/AppIcon.icns")
     parser.add_argument("--ios-assets", type=Path, default=root_dir / "build/ios-device/Assets.xcassets")
     parser.add_argument("--tvos-assets", type=Path, default=root_dir / "build/tvos-device/Assets.xcassets")
     parser.add_argument("--tvos-topshelf-dir", type=Path, default=root_dir / "build/tvos-device/TopShelfAssets")
+    parser.add_argument("--info-plist-in", type=Path, default=None, help="Template Info.plist to brand.")
+    parser.add_argument("--info-plist-out", type=Path, default=None, help="Output branded Info.plist path.")
+    parser.add_argument("--topshelf-plist-in", type=Path, default=None, help="Template tvOS TopShelf Info.plist.")
+    parser.add_argument("--topshelf-plist-out", type=Path, default=None, help="Output branded tvOS TopShelf Info.plist.")
+    parser.add_argument("--title-out", type=Path, default=None, help="Optional output file for resolved display name.")
     parser.add_argument("--stamp", type=Path, default=None, help="Optional cache stamp JSON file.")
     args = parser.parse_args()
 
@@ -1265,9 +1361,34 @@ def main() -> int:
 
     if not args.placeholder and not use_dump:
         print(
-            f"[logo] Dump not found at {title_szs}; falling back to clean-room placeholder artwork.",
+            f"[logo] Dump not found at {title_szs}; falling back to clean-room placeholder assets.",
             file=sys.stderr,
         )
+
+    display_name, subtitle = resolve_branding(use_dump, args.dump_dir, args.display_name)
+
+    if args.title_out is not None:
+        write_bytes_if_changed(args.title_out, (display_name + "\n").encode("utf-8"))
+
+    if args.info_plist_in is not None and args.info_plist_out is not None:
+        plist_updates: dict = {"CFBundleDisplayName": display_name}
+        if args.platform == "macos":
+            plist_updates["CFBundleName"] = display_name
+            if display_name != DEFAULT_DISPLAY_NAME:
+                plist_updates["LSHasLocalizedDisplayName"] = True
+        changed = write_branded_plist(args.info_plist_in, args.info_plist_out, plist_updates)
+        state = "updated" if changed else "up-to-date"
+        print(f"[logo] Info.plist ({state}): CFBundleDisplayName={display_name!r} -> {args.info_plist_out}")
+
+    if args.topshelf_plist_in is not None and args.topshelf_plist_out is not None:
+        topshelf_updates = {
+            "CFBundleDisplayName": f"{display_name} Top Shelf",
+            "RHFTopShelfTitle": display_name,
+            "RHFTopShelfSubtitle": subtitle,
+        }
+        changed = write_branded_plist(args.topshelf_plist_in, args.topshelf_plist_out, topshelf_updates)
+        state = "updated" if changed else "up-to-date"
+        print(f"[logo] TopShelf Info.plist ({state}): title={display_name!r}, subtitle={subtitle!r} -> {args.topshelf_plist_out}")
 
     required: list[Path] = []
     if args.platform in ("macos", "all"):
@@ -1282,7 +1403,7 @@ def main() -> int:
 
     stamp_data = compute_stamp(mode, args.dump_dir if use_dump else None)
     if args.stamp and not args.force and is_stamp_fresh(args.stamp, stamp_data, required):
-        print(f"[logo] Up-to-date ({mode}); skipping regeneration.")
+        print(f"[logo] Artwork up-to-date ({mode}, title={display_name!r}); skipping regeneration.")
         return 0
 
     cg = _CGBridge()
