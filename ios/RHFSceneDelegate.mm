@@ -8,6 +8,23 @@
 @property(nonatomic, strong) RHFGameViewController* gameViewController;
 @end
 
+static NSString* RHFOrientationName(UIInterfaceOrientation orientation)
+{
+  switch (orientation)
+  {
+  case UIInterfaceOrientationPortrait:
+    return @"Portrait";
+  case UIInterfaceOrientationPortraitUpsideDown:
+    return @"PortraitUpsideDown";
+  case UIInterfaceOrientationLandscapeLeft:
+    return @"LandscapeLeft";
+  case UIInterfaceOrientationLandscapeRight:
+    return @"LandscapeRight";
+  default:
+    return @"Unknown";
+  }
+}
+
 @implementation RHFSceneDelegate
 
 - (void)scene:(UIScene*)scene
@@ -20,10 +37,6 @@
     return;
 
   UIWindowScene* windowScene = (UIWindowScene*)scene;
-  UIWindowSceneGeometryPreferencesIOS* prefs = [[UIWindowSceneGeometryPreferencesIOS alloc]
-      initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
-  [windowScene requestGeometryUpdateWithPreferences:prefs errorHandler:nil];
-
   self.window = [[UIWindow alloc] initWithWindowScene:windowScene];
   self.window.backgroundColor = [UIColor blackColor];
 
@@ -34,6 +47,72 @@
     [self showOnboardingViewController];
 
   [self.window makeKeyAndVisible];
+  [self refreshOrientationPreferences];
+  [self requestLandscapeOrientationForWindowScene:windowScene reason:@"willConnect"];
+}
+
+- (void)refreshOrientationPreferences
+{
+  UIViewController* rootVC = self.window.rootViewController;
+  if (!rootVC)
+    return;
+  [rootVC setNeedsUpdateOfSupportedInterfaceOrientations];
+  if (@available(iOS 26.0, *))
+  {
+    [rootVC setNeedsUpdateOfPrefersInterfaceOrientationLocked];
+  }
+}
+
+- (void)requestLandscapeOrientationForWindowScene:(UIWindowScene*)windowScene
+                                           reason:(NSString*)reason
+{
+  if (!windowScene)
+    return;
+  const UIInterfaceOrientation current = windowScene.effectiveGeometry.interfaceOrientation;
+  if (UIInterfaceOrientationIsLandscape(current))
+    return;
+
+  UIWindowSceneGeometryPreferencesIOS* prefs = [[UIWindowSceneGeometryPreferencesIOS alloc]
+      initWithInterfaceOrientations:UIInterfaceOrientationMaskLandscape];
+  [windowScene
+      requestGeometryUpdateWithPreferences:prefs
+                              errorHandler:^(NSError* error) {
+                                NSLog(@"[RHF] Landscape request (%@) rejected: %@", reason,
+                                      error.localizedDescription);
+                              }];
+}
+
+- (UIInterfaceOrientationMask)supportedInterfaceOrientationsForWindowScene:
+    (UIWindowScene*)windowScene
+{
+  (void)windowScene;
+  return UIInterfaceOrientationMaskLandscape;
+}
+
+- (void)windowScene:(UIWindowScene*)windowScene
+    didUpdateEffectiveGeometry:(UIWindowSceneGeometry*)previousEffectiveGeometry
+{
+  if (@available(iOS 26.0, *))
+  {
+    const UIInterfaceOrientation current = windowScene.effectiveGeometry.interfaceOrientation;
+    const UIInterfaceOrientation previous = previousEffectiveGeometry.interfaceOrientation;
+    const CGSize currentSize = windowScene.effectiveGeometry.coordinateSpace.bounds.size;
+    const CGSize previousSize = previousEffectiveGeometry.coordinateSpace.bounds.size;
+    const BOOL locked = windowScene.effectiveGeometry.isInterfaceOrientationLocked;
+
+    NSLog(@"[RHF] Geometry updated: %@ (prev=%@) locked=%d size=%.0fx%.0f (prev=%.0fx%.0f)",
+          RHFOrientationName(current), RHFOrientationName(previous), locked ? 1 : 0,
+          currentSize.width, currentSize.height, previousSize.width, previousSize.height);
+
+    [self refreshOrientationPreferences];
+
+    if (!UIInterfaceOrientationIsLandscape(current) &&
+        (current != previous || !CGSizeEqualToSize(currentSize, previousSize)))
+    {
+      [self requestLandscapeOrientationForWindowScene:windowScene
+                                               reason:@"didUpdateEffectiveGeometry"];
+    }
+  }
 }
 
 - (void)showOnboardingViewController
@@ -42,6 +121,12 @@
   RHFOnboardingViewController* onboarding = [[RHFOnboardingViewController alloc] init];
   onboarding.delegate = self;
   self.window.rootViewController = onboarding;
+  if (!self.window.hidden)
+  {
+    [self refreshOrientationPreferences];
+    [self requestLandscapeOrientationForWindowScene:self.window.windowScene
+                                             reason:@"showOnboarding"];
+  }
 }
 
 - (void)showGameViewController
@@ -50,6 +135,11 @@
   gameVC.delegate = self;
   self.gameViewController = gameVC;
   self.window.rootViewController = gameVC;
+  if (!self.window.hidden)
+  {
+    [self refreshOrientationPreferences];
+    [self requestLandscapeOrientationForWindowScene:self.window.windowScene reason:@"showGame"];
+  }
 }
 
 - (void)onboardingDidCompleteImport:(RHFOnboardingViewController*)controller
@@ -79,7 +169,12 @@
 
 - (void)sceneDidBecomeActive:(UIScene*)scene
 {
-  (void)scene;
+  if ([scene isKindOfClass:[UIWindowScene class]])
+  {
+    UIWindowScene* windowScene = (UIWindowScene*)scene;
+    [self refreshOrientationPreferences];
+    [self requestLandscapeOrientationForWindowScene:windowScene reason:@"didBecomeActive"];
+  }
   [self.gameViewController handleDidBecomeActive];
 }
 

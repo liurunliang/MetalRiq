@@ -159,6 +159,11 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
 {
   [super viewDidAppear:animated];
   [UIApplication sharedApplication].idleTimerDisabled = YES;
+  [self setNeedsUpdateOfSupportedInterfaceOrientations];
+  if (@available(iOS 26.0, *))
+  {
+    [self setNeedsUpdateOfPrefersInterfaceOrientationLocked];
+  }
   [self updateAdaptiveLayoutForSize:self.view.bounds.size];
   [self startRuntimeIfNeeded];
 }
@@ -187,6 +192,10 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
                       completion:^(id<UIViewControllerTransitionCoordinatorContext> ctx) {
                         (void)ctx;
                         [self updateAdaptiveLayoutForSize:self.view.bounds.size];
+                        if (@available(iOS 26.0, *))
+                        {
+                          [self setNeedsUpdateOfPrefersInterfaceOrientationLocked];
+                        }
                         if (self->_runtime)
                           self->_runtime->NotifySurfaceResized();
                       }];
@@ -624,6 +633,14 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
 - (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation
 {
   return UIInterfaceOrientationLandscapeRight;
+}
+
+- (BOOL)prefersInterfaceOrientationLocked
+{
+  UIWindowScene* windowScene = self.viewIfLoaded.window.windowScene;
+  if (!windowScene)
+    return NO;
+  return UIInterfaceOrientationIsLandscape(windowScene.effectiveGeometry.interfaceOrientation);
 }
 
 - (BOOL)prefersStatusBarHidden

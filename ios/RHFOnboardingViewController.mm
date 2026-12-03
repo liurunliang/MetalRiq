@@ -106,6 +106,11 @@
 - (void)viewDidAppear:(BOOL)animated
 {
   [super viewDidAppear:animated];
+  [self setNeedsUpdateOfSupportedInterfaceOrientations];
+  if (@available(iOS 26.0, *))
+  {
+    [self setNeedsUpdateOfPrefersInterfaceOrientationLocked];
+  }
   [self refreshDocumentsCandidate];
 }
 
@@ -242,6 +247,19 @@
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations
 {
   return UIInterfaceOrientationMaskLandscape;
+}
+
+- (UIInterfaceOrientation)preferredInterfaceOrientationForPresentation
+{
+  return UIInterfaceOrientationLandscapeRight;
+}
+
+- (BOOL)prefersInterfaceOrientationLocked
+{
+  UIWindowScene* windowScene = self.viewIfLoaded.window.windowScene;
+  if (!windowScene)
+    return NO;
+  return UIInterfaceOrientationIsLandscape(windowScene.effectiveGeometry.interfaceOrientation);
 }
 
 - (UIStatusBarStyle)preferredStatusBarStyle
