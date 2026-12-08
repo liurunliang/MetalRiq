@@ -41,6 +41,8 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>开启“声音游玩”时，使用麦克风实时识别拍手或敲击声来触发节奏按键 A（音频仅在设备本地通过回声消除实时检测，不会录音或上传）。</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

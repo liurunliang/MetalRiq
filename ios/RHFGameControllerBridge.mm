@@ -103,9 +103,11 @@ void ClearHandlersOnController(GCController* _Nullable controller)
 
 @interface RHFGameControllerBridge ()
 @property(nonatomic, strong, nullable) GCController* activeController;
+@property(nonatomic, strong, nullable) GCController* secondaryController;
 @property(nonatomic, assign) BOOL observing;
 @property(nonatomic, assign) RHFControllerFamily connectedControllerFamily;
 @property(nonatomic, copy, nullable) NSString* connectedControllerName;
+@property(nonatomic, copy, nullable) NSString* secondaryControllerName;
 @end
 
 @implementation RHFGameControllerBridge
@@ -114,6 +116,7 @@ void ClearHandlersOnController(GCController* _Nullable controller)
   std::atomic<bool> _applicationActive;
   std::atomic<bool> _requireActiveApp;
   std::atomic<bool> _useNintendoFaceLayout;
+  std::atomic<bool> _secondaryUseNintendoFaceLayout;
   std::atomic<bool> _allowRemoteControlDevices;
   std::atomic<int> _remotePlayPauseMode;
 }
@@ -140,6 +143,7 @@ void ClearHandlersOnController(GCController* _Nullable controller)
     _remotePlayPauseMode.store(static_cast<int>(RHFRemotePlayPauseModeABChord),
                                std::memory_order_relaxed);
     _useNintendoFaceLayout.store(false, std::memory_order_relaxed);
+    _secondaryUseNintendoFaceLayout.store(false, std::memory_order_relaxed);
   }
   return self;
 }
@@ -202,6 +206,16 @@ void ClearHandlersOnController(GCController* _Nullable controller)
 - (BOOL)hasConnectedController
 {
   return self.activeController != nil;
+}
+
+- (NSInteger)connectedControllerCount
+{
+  NSInteger count = 0;
+  if (self.activeController)
+    ++count;
+  if (self.secondaryController)
+    ++count;
+  return count;
 }
 
 - (BOOL)isUsingAppleTVRemote
@@ -533,8 +547,10 @@ void ClearHandlersOnController(GCController* _Nullable controller)
   self.observing = NO;
   [[NSNotificationCenter defaultCenter] removeObserver:self];
   [self detachCurrentController];
+  [self detachSecondaryController];
   self.connectedControllerFamily = RHFControllerFamilyNone;
   self.connectedControllerName = nil;
+  self.secondaryControllerName = nil;
 }
 
 - (void)dealloc
@@ -575,6 +591,16 @@ void ClearHandlersOnController(GCController* _Nullable controller)
             std::memory_order_relaxed);
       }
     }
+    if (strongSelf.secondaryController &&
+        (changed == nil || changed == strongSelf.secondaryController))
+    {
+      if (GCExtendedGamepad* pad = strongSelf.secondaryController.extendedGamepad)
+      {
+        strongSelf->_secondaryUseNintendoFaceLayout.store(
+            UsesNintendoPrintedFaceLayout(strongSelf.secondaryController, pad) ? true : false,
+            std::memory_order_relaxed);
+      }
+    }
   });
 }
 
@@ -592,8 +618,13 @@ void ClearHandlersOnController(GCController* _Nullable controller)
 {
   (void)notification;
   _applicationActive.store(false, std::memory_order_relaxed);
-  if (_requireActiveApp.load(std::memory_order_relaxed) && self.onControllerMaskChanged)
-    self.onControllerMaskChanged(RHFWiiButtonNone);
+  if (_requireActiveApp.load(std::memory_order_relaxed))
+  {
+    if (self.onControllerMaskChanged)
+      self.onControllerMaskChanged(RHFWiiButtonNone);
+    if (self.onSecondaryControllerMaskChanged)
+      self.onSecondaryControllerMaskChanged(RHFWiiButtonNone);
+  }
 }
 #endif
 
@@ -602,6 +633,36 @@ void ClearHandlersOnController(GCController* _Nullable controller)
   ClearHandlersOnController(self.activeController);
   self.activeController = nil;
   _useNintendoFaceLayout.store(false, std::memory_order_relaxed);
+}
+
+- (void)detachSecondaryController
+{
+  ClearHandlersOnController(self.secondaryController);
+  self.secondaryController = nil;
+  _secondaryUseNintendoFaceLayout.store(false, std::memory_order_relaxed);
+}
+
+- (nullable GCController*)selectSecondaryControllerExcluding:(nullable GCController*)primary
+{
+  if (!primary)
+    return nil;
+  GCController* firstExtended = nil;
+  GCController* firstMicro = nil;
+  for (GCController* c in [GCController controllers])
+  {
+    if (c == primary)
+      continue;
+    if (![RHFGameControllerBridge isSupportedGamepadController:c allowRemotes:NO])
+      continue;
+    if (c.extendedGamepad)
+    {
+      firstExtended = c;
+      break;
+    }
+    if (!firstMicro)
+      firstMicro = c;
+  }
+  return firstExtended ?: firstMicro;
 }
 
 - (nullable GCController*)selectPrimaryController
@@ -667,108 +728,185 @@ void ClearHandlersOnController(GCController* _Nullable controller)
 - (void)reconcileControllers
 {
   GCController* candidate = [self selectPrimaryController];
-  if (candidate == self.activeController)
+  GCController* secondaryCandidate = [self selectSecondaryControllerExcluding:candidate];
+  const BOOL primaryChanged = (candidate != self.activeController);
+  const BOOL secondaryChanged = (secondaryCandidate != self.secondaryController);
+  if (!primaryChanged && !secondaryChanged)
   {
     if (candidate && candidate.playerIndex != GCControllerPlayerIndex1)
       candidate.playerIndex = GCControllerPlayerIndex1;
+    if (secondaryCandidate && secondaryCandidate.playerIndex != GCControllerPlayerIndex2)
+      secondaryCandidate.playerIndex = GCControllerPlayerIndex2;
     return;
   }
 
   const BOOL wasConnected = (self.activeController != nil);
-  [self detachCurrentController];
-  self.activeController = candidate;
+  const NSInteger prevCount = self.connectedControllerCount;
 
-  if (candidate)
+  if (primaryChanged)
   {
-    candidate.playerIndex = GCControllerPlayerIndex1;
-    candidate.handlerQueue = _inputQueue;
-    self.connectedControllerFamily = [RHFGameControllerBridge classifyController:candidate];
-    self.connectedControllerName = [RHFGameControllerBridge displayNameForController:candidate];
+    [self detachCurrentController];
+    if (candidate && candidate == self.secondaryController)
+      [self detachSecondaryController];
+    self.activeController = candidate;
 
-    __weak RHFGameControllerBridge* weakSelf = self;
-    __weak GCController* weakController = candidate;
-
-    if (GCExtendedGamepad* pad = candidate.extendedGamepad)
+    if (candidate)
     {
-      DisableSystemGestureDelay(pad.buttonOptions);
-      DisableSystemGestureDelay(pad.buttonHome);
-      _useNintendoFaceLayout.store(UsesNintendoPrintedFaceLayout(candidate, pad) ? true : false,
-                                   std::memory_order_relaxed);
+      candidate.playerIndex = GCControllerPlayerIndex1;
+      candidate.handlerQueue = _inputQueue;
+      self.connectedControllerFamily = [RHFGameControllerBridge classifyController:candidate];
+      self.connectedControllerName = [RHFGameControllerBridge displayNameForController:candidate];
 
-      pad.valueChangedHandler = ^(GCExtendedGamepad* gamepad, GCControllerElement* element) {
-        (void)gamepad;
-        (void)element;
-        RHFGameControllerBridge* strongSelf = weakSelf;
-        GCController* strongController = weakController;
-        if (strongSelf && strongController)
-          [strongSelf publishSampleForController:strongController];
-      };
-    }
-    else if (GCMicroGamepad* micro = candidate.microGamepad)
-    {
-      const BOOL isRemote = IsRemoteControlDevice(candidate);
-      if (isRemote)
+      __weak RHFGameControllerBridge* weakSelf = self;
+      __weak GCController* weakController = candidate;
+
+      if (GCExtendedGamepad* pad = candidate.extendedGamepad)
       {
-        DisableSystemGestureDelay(micro.buttonX);
-        if (!HasDirectionalClickpad(candidate))
+        DisableSystemGestureDelay(pad.buttonOptions);
+        DisableSystemGestureDelay(pad.buttonHome);
+        _useNintendoFaceLayout.store(UsesNintendoPrintedFaceLayout(candidate, pad) ? true : false,
+                                     std::memory_order_relaxed);
+
+        pad.valueChangedHandler = ^(GCExtendedGamepad* gamepad, GCControllerElement* element) {
+          (void)gamepad;
+          (void)element;
+          RHFGameControllerBridge* strongSelf = weakSelf;
+          GCController* strongController = weakController;
+          if (strongSelf && strongController)
+            [strongSelf publishSampleForController:strongController];
+        };
+      }
+      else if (GCMicroGamepad* micro = candidate.microGamepad)
+      {
+        const BOOL isRemote = IsRemoteControlDevice(candidate);
+        if (isRemote)
         {
-          micro.reportsAbsoluteDpadValues = YES;
-          micro.allowsRotation = NO;
+          DisableSystemGestureDelay(micro.buttonX);
+          if (!HasDirectionalClickpad(candidate))
+          {
+            micro.reportsAbsoluteDpadValues = YES;
+            micro.allowsRotation = NO;
+          }
+          micro.buttonMenu.pressedChangedHandler =
+              ^(GCControllerButtonInput* button, float value, BOOL pressed) {
+                (void)button;
+                (void)value;
+                if (!pressed)
+                  return;
+                RHFGameControllerBridge* strongSelf = weakSelf;
+                if (!strongSelf)
+                  return;
+                void (^menuCallback)(void) = strongSelf.onRemoteMenuPressed;
+                if (menuCallback)
+                  menuCallback();
+              };
         }
-        micro.buttonMenu.pressedChangedHandler =
-            ^(GCControllerButtonInput* button, float value, BOOL pressed) {
-              (void)button;
-              (void)value;
-              if (!pressed)
-                return;
+        else
+        {
+          DisableSystemGestureDelay(candidate.physicalInputProfile.buttons[GCInputButtonOptions]);
+          DisableSystemGestureDelay(candidate.physicalInputProfile.buttons[GCInputButtonHome]);
+        }
+
+        // Single Joy-Con reports stick/A/X/Menu via microGamepad and B/Y/SL/SR via
+        // physicalInputProfile; Siri Remote 2nd/3rd gen reports CenterButton and CardinalDpad
+        // via physicalInputProfile. Attach handlers to both so no press is missed.
+        micro.valueChangedHandler = ^(GCMicroGamepad* gamepad, GCControllerElement* element) {
+          (void)gamepad;
+          (void)element;
+          RHFGameControllerBridge* strongSelf = weakSelf;
+          GCController* strongController = weakController;
+          if (strongSelf && strongController)
+            [strongSelf publishSampleForController:strongController];
+        };
+        candidate.physicalInputProfile.valueDidChangeHandler =
+            ^(GCPhysicalInputProfile* profile, GCControllerElement* element) {
+              (void)profile;
+              (void)element;
               RHFGameControllerBridge* strongSelf = weakSelf;
-              if (!strongSelf)
-                return;
-              void (^menuCallback)(void) = strongSelf.onRemoteMenuPressed;
-              if (menuCallback)
-                menuCallback();
+              GCController* strongController = weakController;
+              if (strongSelf && strongController)
+                [strongSelf publishSampleForController:strongController];
             };
       }
-      else
-      {
-        DisableSystemGestureDelay(candidate.physicalInputProfile.buttons[GCInputButtonOptions]);
-        DisableSystemGestureDelay(candidate.physicalInputProfile.buttons[GCInputButtonHome]);
-      }
 
-      // Single Joy-Con reports stick/A/X/Menu via microGamepad and B/Y/SL/SR via
-      // physicalInputProfile; Siri Remote 2nd/3rd gen reports CenterButton and CardinalDpad
-      // via physicalInputProfile. Attach handlers to both so no press is missed.
-      micro.valueChangedHandler = ^(GCMicroGamepad* gamepad, GCControllerElement* element) {
-        (void)gamepad;
-        (void)element;
-        RHFGameControllerBridge* strongSelf = weakSelf;
-        GCController* strongController = weakController;
-        if (strongSelf && strongController)
-          [strongSelf publishSampleForController:strongController];
-      };
-      candidate.physicalInputProfile.valueDidChangeHandler =
-          ^(GCPhysicalInputProfile* profile, GCControllerElement* element) {
-            (void)profile;
-            (void)element;
-            RHFGameControllerBridge* strongSelf = weakSelf;
-            GCController* strongController = weakController;
-            if (strongSelf && strongController)
-              [strongSelf publishSampleForController:strongController];
-          };
+      [self publishSampleForController:candidate];
     }
-
-    [self publishSampleForController:candidate];
+    else
+    {
+      self.connectedControllerFamily = RHFControllerFamilyNone;
+      self.connectedControllerName = nil;
+      if (self.onControllerMaskChanged)
+        self.onControllerMaskChanged(RHFWiiButtonNone);
+    }
   }
-  else
+
+  if (secondaryCandidate != self.secondaryController)
   {
-    self.connectedControllerFamily = RHFControllerFamilyNone;
-    self.connectedControllerName = nil;
-    if (self.onControllerMaskChanged)
-      self.onControllerMaskChanged(RHFWiiButtonNone);
+    [self detachSecondaryController];
+    self.secondaryController = secondaryCandidate;
+    if (secondaryCandidate)
+    {
+      secondaryCandidate.playerIndex = GCControllerPlayerIndex2;
+      secondaryCandidate.handlerQueue = _inputQueue;
+      self.secondaryControllerName =
+          [RHFGameControllerBridge displayNameForController:secondaryCandidate];
+
+      __weak RHFGameControllerBridge* weakSelf = self;
+      __weak GCController* weakSecondary = secondaryCandidate;
+
+      if (GCExtendedGamepad* pad = secondaryCandidate.extendedGamepad)
+      {
+        DisableSystemGestureDelay(pad.buttonOptions);
+        DisableSystemGestureDelay(pad.buttonHome);
+        _secondaryUseNintendoFaceLayout.store(
+            UsesNintendoPrintedFaceLayout(secondaryCandidate, pad) ? true : false,
+            std::memory_order_relaxed);
+        pad.valueChangedHandler = ^(GCExtendedGamepad* gamepad, GCControllerElement* element) {
+          (void)gamepad;
+          (void)element;
+          RHFGameControllerBridge* strongSelf = weakSelf;
+          GCController* strongController = weakSecondary;
+          if (strongSelf && strongController)
+            [strongSelf publishSampleForSecondaryController:strongController];
+        };
+      }
+      else if (GCMicroGamepad* micro = secondaryCandidate.microGamepad)
+      {
+        DisableSystemGestureDelay(
+            secondaryCandidate.physicalInputProfile.buttons[GCInputButtonOptions]);
+        DisableSystemGestureDelay(
+            secondaryCandidate.physicalInputProfile.buttons[GCInputButtonHome]);
+        micro.valueChangedHandler = ^(GCMicroGamepad* gamepad, GCControllerElement* element) {
+          (void)gamepad;
+          (void)element;
+          RHFGameControllerBridge* strongSelf = weakSelf;
+          GCController* strongController = weakSecondary;
+          if (strongSelf && strongController)
+            [strongSelf publishSampleForSecondaryController:strongController];
+        };
+        secondaryCandidate.physicalInputProfile.valueDidChangeHandler =
+            ^(GCPhysicalInputProfile* profile, GCControllerElement* element) {
+              (void)profile;
+              (void)element;
+              RHFGameControllerBridge* strongSelf = weakSelf;
+              GCController* strongController = weakSecondary;
+              if (strongSelf && strongController)
+                [strongSelf publishSampleForSecondaryController:strongController];
+            };
+      }
+      [self publishSampleForSecondaryController:secondaryCandidate];
+    }
+    else
+    {
+      self.secondaryControllerName = nil;
+      if (self.onSecondaryControllerMaskChanged)
+        self.onSecondaryControllerMaskChanged(RHFWiiButtonNone);
+    }
   }
 
   const BOOL nowConnected = (self.activeController != nil);
-  if (nowConnected != wasConnected || nowConnected)
+  const NSInteger nowCount = self.connectedControllerCount;
+  if (nowConnected != wasConnected || nowCount != prevCount || (primaryChanged && nowConnected))
   {
     void (^notify)(BOOL) = self.onConnectionChanged;
     if (notify)
@@ -785,6 +923,25 @@ void ClearHandlersOnController(GCController* _Nullable controller)
       }
     }
   }
+}
+
+- (void)publishSampleForSecondaryController:(GCController*)controller
+{
+  if (_requireActiveApp.load(std::memory_order_relaxed) &&
+      !_applicationActive.load(std::memory_order_relaxed))
+  {
+    if (self.onSecondaryControllerMaskChanged)
+      self.onSecondaryControllerMaskChanged(RHFWiiButtonNone);
+    return;
+  }
+
+  const BOOL nintendoLayout = _secondaryUseNintendoFaceLayout.load(std::memory_order_relaxed);
+  const RHFWiiButtonMask mask =
+      [RHFGameControllerBridge sampleMaskForController:controller
+                                 useNintendoFaceLayout:nintendoLayout
+                                   remotePlayPauseMode:RHFRemotePlayPauseModeABChord];
+  if (self.onSecondaryControllerMaskChanged)
+    self.onSecondaryControllerMaskChanged(mask);
 }
 
 - (void)publishSampleForController:(GCController*)controller

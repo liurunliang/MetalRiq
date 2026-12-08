@@ -1,6 +1,7 @@
 #import "RHFAudioSessionManager.h"
 
 #import <AVFoundation/AVFoundation.h>
+#import <TargetConditionals.h>
 
 NSNotificationName const RHFAudioSessionShouldPauseNotification =
     @"RHFAudioSessionShouldPauseNotification";
@@ -25,17 +26,37 @@ NSNotificationName const RHFAudioSessionRouteLatencyChangedNotification =
   return s_instance;
 }
 
-- (void)configureForLowLatency
+- (void)applySessionCategory
 {
-  if (self.configured)
-  {
-    [self reactivateSession];
-    return;
-  }
-  self.configured = YES;
-
   AVAudioSession* session = [AVAudioSession sharedInstance];
   NSError* error = nil;
+
+#if TARGET_OS_IOS && !TARGET_OS_TV
+  if (_voicePlayEnabled)
+  {
+    const AVAudioSessionCategoryOptions opts = AVAudioSessionCategoryOptionDefaultToSpeaker |
+                                               AVAudioSessionCategoryOptionAllowBluetoothA2DP |
+                                               AVAudioSessionCategoryOptionAllowAirPlay;
+    [session setCategory:AVAudioSessionCategoryPlayAndRecord
+                    mode:AVAudioSessionModeDefault
+                 options:opts
+                   error:&error];
+    if (error)
+      NSLog(@"[RHFAudio] setCategory(PlayAndRecord) failed: %@", error);
+
+    error = nil;
+    [session setPreferredSampleRate:48000.0 error:&error];
+    if (error)
+      NSLog(@"[RHFAudio] setPreferredSampleRate failed: %@", error);
+
+    // ~5.3 ms IO buffer balances VoiceProcessingIO AEC stability and tight onset latency.
+    error = nil;
+    [session setPreferredIOBufferDuration:(256.0 / 48000.0) error:&error];
+    if (error)
+      NSLog(@"[RHFAudio] setPreferredIOBufferDuration(256) failed: %@", error);
+    return;
+  }
+#endif
 
   // Playback category bypasses silent switch and gives lowest deterministic output latency.
   [session setCategory:AVAudioSessionCategoryPlayback
@@ -55,9 +76,69 @@ NSNotificationName const RHFAudioSessionRouteLatencyChangedNotification =
   [session setPreferredIOBufferDuration:(128.0 / 48000.0) error:&error];
   if (error)
     NSLog(@"[RHFAudio] setPreferredIOBufferDuration failed: %@", error);
+}
 
+- (void)setVoicePlayEnabled:(BOOL)voicePlayEnabled
+{
+#if TARGET_OS_IOS && !TARGET_OS_TV
+  if (_voicePlayEnabled == voicePlayEnabled)
+    return;
+  _voicePlayEnabled = voicePlayEnabled;
+  if (self.configured)
+  {
+    [self applySessionCategory];
+    [self reactivateSession];
+  }
+#else
+  (void)voicePlayEnabled;
+  _voicePlayEnabled = NO;
+#endif
+}
+
++ (void)requestMicrophonePermission:(void (^)(BOOL granted))completion
+{
+#if TARGET_OS_IOS && !TARGET_OS_TV
+  if (@available(iOS 17.0, *))
+  {
+    [AVAudioApplication requestRecordPermissionWithCompletionHandler:^(BOOL granted) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (completion)
+          completion(granted);
+      });
+    }];
+  }
+  else
+  {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    [[AVAudioSession sharedInstance] requestRecordPermission:^(BOOL granted) {
+      dispatch_async(dispatch_get_main_queue(), ^{
+        if (completion)
+          completion(granted);
+      });
+    }];
+#pragma clang diagnostic pop
+  }
+#else
+  if (completion)
+    completion(NO);
+#endif
+}
+
+- (void)configureForLowLatency
+{
+  if (self.configured)
+  {
+    [self applySessionCategory];
+    [self reactivateSession];
+    return;
+  }
+  self.configured = YES;
+
+  [self applySessionCategory];
   [self reactivateSession];
 
+  AVAudioSession* session = [AVAudioSession sharedInstance];
   NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
   [center addObserver:self
              selector:@selector(handleInterruption:)

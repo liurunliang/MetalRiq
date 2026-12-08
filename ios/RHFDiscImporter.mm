@@ -138,19 +138,39 @@ BOOL IsValidExtractedSOMJ01Dir(NSString* dirPath)
   NSString* wiimoteIni = [configDir stringByAppendingPathComponent:@"WiimoteNew.ini"];
   if (![fm fileExistsAtPath:wiimoteIni])
   {
-    // Upright Wiimote on Port 1 (Rhythm Heaven Fever uses upright orientation; Sideways = False).
+    // Upright Wiimotes on Ports 1 & 2 (Rhythm Heaven Fever uses upright orientation; Sideways = False).
+    // Port 2 IR stays hidden (NaN) so no P2 cursor appears in menus while 2P modes work out of the box.
     NSString* content =
         @"[Wiimote1]\n"
         @"Source = 1\n"
         @"Options/Sideways Wiimote = False\n"
         @"Options/Upright Wiimote = False\n"
         @"[Wiimote2]\n"
-        @"Source = 0\n"
+        @"Source = 1\n"
+        @"Options/Sideways Wiimote = False\n"
+        @"Options/Upright Wiimote = False\n"
         @"[Wiimote3]\n"
         @"Source = 0\n"
         @"[Wiimote4]\n"
         @"Source = 0\n";
     [content writeToFile:wiimoteIni atomically:YES encoding:NSUTF8StringEncoding error:nil];
+  }
+  else
+  {
+    // Upgrade legacy installs where Wiimote2 had Source = 0 so 2P shared-screen / dual-controller works.
+    NSString* existing = [NSString stringWithContentsOfFile:wiimoteIni
+                                                   encoding:NSUTF8StringEncoding
+                                                      error:nil];
+    if (existing && [existing containsString:@"[Wiimote2]\nSource = 0\n"])
+    {
+      NSString* upgraded = [existing
+          stringByReplacingOccurrencesOfString:@"[Wiimote2]\nSource = 0\n"
+                                    withString:@"[Wiimote2]\n"
+                                               @"Source = 1\n"
+                                               @"Options/Sideways Wiimote = False\n"
+                                               @"Options/Upright Wiimote = False\n"];
+      [upgraded writeToFile:wiimoteIni atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    }
   }
 
   NSString* dolphinIni = [configDir stringByAppendingPathComponent:@"Dolphin.ini"];

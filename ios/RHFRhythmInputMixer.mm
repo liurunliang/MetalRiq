@@ -28,22 +28,32 @@ constexpr std::array<ButtonMapping, 11> kButtonMappings = {{
     {RHFWiiButtonDPadRight, moderngekko::WiiControl::DPadRight},
 }};
 
+constexpr int kMaxPorts = 2;
+
 // 18 ms (~1 Wii 60 Hz poll interval) minimum pulse width guarantees ultra-brief taps
 // are never missed between polls while preserving 0 ms release latency on hold cues.
 constexpr auto kMinTapPulseDuration = std::chrono::milliseconds(18);
+
+struct PortState
+{
+  RHFWiiButtonMask touchMask = RHFWiiButtonNone;
+  RHFWiiButtonMask controllerMask = RHFWiiButtonNone;
+  RHFWiiButtonMask pulseMask = RHFWiiButtonNone;
+  RHFWiiButtonMask lastAppliedMask = RHFWiiButtonNone;
+  std::array<std::chrono::steady_clock::time_point, 11> pressTimestamps{};
+  std::array<bool, 11> releasePending{};
+  std::array<uint64_t, 11> pulseGenerations{};
+  double pointerX = 0.0;
+  double pointerY = 0.0;
+  bool pointerVisible = false;
+};
 }  // namespace
 
 @implementation RHFRhythmInputMixer
 {
   std::mutex _mutex;
   moderngekko::Runtime* _runtime;
-  RHFWiiButtonMask _touchMask;
-  RHFWiiButtonMask _controllerMask;
-  RHFWiiButtonMask _pulseMask;
-  RHFWiiButtonMask _lastAppliedMask;
-  std::array<std::chrono::steady_clock::time_point, 11> _pressTimestamps;
-  std::array<bool, 11> _releasePending;
-  std::array<uint64_t, 11> _pulseGenerations;
+  std::array<PortState, kMaxPorts> _ports;
   dispatch_queue_t _latchQueue;
 }
 
@@ -53,12 +63,11 @@ constexpr auto kMinTapPulseDuration = std::chrono::milliseconds(18);
   if (self)
   {
     _runtime = nullptr;
-    _touchMask = RHFWiiButtonNone;
-    _controllerMask = RHFWiiButtonNone;
-    _pulseMask = RHFWiiButtonNone;
-    _lastAppliedMask = RHFWiiButtonNone;
-    _releasePending.fill(false);
-    _pulseGenerations.fill(0);
+    for (auto& p : _ports)
+    {
+      p.releasePending.fill(false);
+      p.pulseGenerations.fill(0);
+    }
     dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(
         DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
     _latchQueue = dispatch_queue_create("dev.rhf.input.latch", attr);
@@ -70,40 +79,73 @@ constexpr auto kMinTapPulseDuration = std::chrono::milliseconds(18);
 {
   std::lock_guard lock(_mutex);
   _runtime = runtime;
-  _lastAppliedMask = RHFWiiButtonNone;
-  if (_runtime)
-    [self applyCurrentStateLocked:YES];
+  for (int port = 0; port < kMaxPorts; ++port)
+  {
+    _ports[port].lastAppliedMask = RHFWiiButtonNone;
+    if (_runtime)
+    {
+      [self applyCurrentStateLockedForPort:port forceAll:YES];
+      _runtime->SetWiiPointerState(port, _ports[port].pointerX, -_ports[port].pointerY,
+                                   _ports[port].pointerVisible);
+    }
+  }
 }
 
 - (void)setTouchMask:(RHFWiiButtonMask)mask
 {
-  std::lock_guard lock(_mutex);
-  _touchMask = mask;
-  [self applyCurrentStateLocked:NO];
+  [self setTouchMask:mask forPort:0];
 }
 
 - (void)setControllerMask:(RHFWiiButtonMask)mask
 {
-  std::lock_guard lock(_mutex);
-  _controllerMask = mask;
-  [self applyCurrentStateLocked:NO];
+  [self setControllerMask:mask forPort:0];
 }
 
 - (void)pulseButtons:(RHFWiiButtonMask)mask durationMs:(uint32_t)durationMs
 {
-  if (mask == RHFWiiButtonNone)
+  [self pulseButtons:mask durationMs:durationMs forPort:0];
+}
+
+- (void)clearControllerInputsImmediately
+{
+  for (int port = 0; port < kMaxPorts; ++port)
+    [self clearControllerInputsImmediatelyForPort:port];
+}
+
+- (void)setTouchMask:(RHFWiiButtonMask)mask forPort:(int)port
+{
+  if (port < 0 || port >= kMaxPorts)
+    return;
+  std::lock_guard lock(_mutex);
+  _ports[port].touchMask = mask;
+  [self applyCurrentStateLockedForPort:port forceAll:NO];
+}
+
+- (void)setControllerMask:(RHFWiiButtonMask)mask forPort:(int)port
+{
+  if (port < 0 || port >= kMaxPorts)
+    return;
+  std::lock_guard lock(_mutex);
+  _ports[port].controllerMask = mask;
+  [self applyCurrentStateLockedForPort:port forceAll:NO];
+}
+
+- (void)pulseButtons:(RHFWiiButtonMask)mask durationMs:(uint32_t)durationMs forPort:(int)port
+{
+  if (mask == RHFWiiButtonNone || port < 0 || port >= kMaxPorts)
     return;
 
   std::array<uint64_t, 11> capturedGenerations{};
   {
     std::lock_guard lock(_mutex);
-    _pulseMask |= mask;
+    auto& state = _ports[port];
+    state.pulseMask |= mask;
     for (size_t i = 0; i < kButtonMappings.size(); ++i)
     {
       if ((mask & kButtonMappings[i].mask) != 0)
-        capturedGenerations[i] = ++_pulseGenerations[i];
+        capturedGenerations[i] = ++state.pulseGenerations[i];
     }
-    [self applyCurrentStateLocked:NO];
+    [self applyCurrentStateLockedForPort:port forceAll:NO];
   }
 
   const int64_t delayNs = static_cast<int64_t>(durationMs > 0 ? durationMs : 18) * NSEC_PER_MSEC;
@@ -113,43 +155,47 @@ constexpr auto kMinTapPulseDuration = std::chrono::milliseconds(18);
     if (!strongSelf)
       return;
     std::lock_guard innerLock(strongSelf->_mutex);
+    auto& state = strongSelf->_ports[port];
     bool changed = false;
     for (size_t i = 0; i < kButtonMappings.size(); ++i)
     {
       const auto& m = kButtonMappings[i];
-      if ((mask & m.mask) != 0 && strongSelf->_pulseGenerations[i] == capturedGenerations[i])
+      if ((mask & m.mask) != 0 && state.pulseGenerations[i] == capturedGenerations[i])
       {
-        strongSelf->_pulseMask &= ~m.mask;
+        state.pulseMask &= ~m.mask;
         changed = true;
       }
     }
     if (changed)
-      [strongSelf applyCurrentStateLocked:NO];
+      [strongSelf applyCurrentStateLockedForPort:port forceAll:NO];
   });
 }
 
-- (void)clearControllerInputsImmediately
+- (void)clearControllerInputsImmediatelyForPort:(int)port
 {
+  if (port < 0 || port >= kMaxPorts)
+    return;
   std::lock_guard lock(_mutex);
-  _controllerMask = RHFWiiButtonNone;
+  auto& state = _ports[port];
+  state.controllerMask = RHFWiiButtonNone;
   if (!_runtime)
   {
-    _releasePending.fill(false);
-    _lastAppliedMask = _touchMask | _pulseMask;
+    state.releasePending.fill(false);
+    state.lastAppliedMask = state.touchMask | state.pulseMask;
     return;
   }
 
-  const RHFWiiButtonMask otherSources = _touchMask | _pulseMask;
+  const RHFWiiButtonMask otherSources = state.touchMask | state.pulseMask;
   for (size_t i = 0; i < kButtonMappings.size(); ++i)
   {
     const auto& m = kButtonMappings[i];
     const bool stillHeldByOther = (otherSources & m.mask) != 0;
-    const bool wasPressed = (_lastAppliedMask & m.mask) != 0;
-    if (!stillHeldByOther && (wasPressed || _releasePending[i]))
+    const bool wasPressed = (state.lastAppliedMask & m.mask) != 0;
+    if (!stillHeldByOther && (wasPressed || state.releasePending[i]))
     {
-      _releasePending[i] = false;
-      _runtime->SetWiiControlState(0, m.control, 0.0);
-      _lastAppliedMask &= ~m.mask;
+      state.releasePending[i] = false;
+      _runtime->SetWiiControlState(port, m.control, 0.0);
+      state.lastAppliedMask &= ~m.mask;
     }
   }
 }
@@ -157,42 +203,70 @@ constexpr auto kMinTapPulseDuration = std::chrono::milliseconds(18);
 - (void)clearAllTransientInputs
 {
   std::lock_guard lock(_mutex);
-  _touchMask = RHFWiiButtonNone;
-  _controllerMask = RHFWiiButtonNone;
-  _pulseMask = RHFWiiButtonNone;
-  for (auto& gen : _pulseGenerations)
-    ++gen;
-  _releasePending.fill(false);
-  if (_runtime)
+  for (int port = 0; port < kMaxPorts; ++port)
   {
-    for (const auto& m : kButtonMappings)
-      _runtime->SetWiiControlState(0, m.control, 0.0);
+    auto& state = _ports[port];
+    state.touchMask = RHFWiiButtonNone;
+    state.controllerMask = RHFWiiButtonNone;
+    state.pulseMask = RHFWiiButtonNone;
+    for (auto& gen : state.pulseGenerations)
+      ++gen;
+    state.releasePending.fill(false);
+    state.pointerVisible = false;
+    if (_runtime)
+    {
+      for (const auto& m : kButtonMappings)
+        _runtime->SetWiiControlState(port, m.control, 0.0);
+      _runtime->SetWiiPointerState(port, 0.0, 0.0, false);
+    }
+    state.lastAppliedMask = RHFWiiButtonNone;
   }
-  _lastAppliedMask = RHFWiiButtonNone;
 }
 
-- (void)applyCurrentStateLocked:(BOOL)forceAll
+- (void)setPointerNormalizedX:(double)normX
+                  normalizedY:(double)normY
+                      visible:(BOOL)visible
+                      forPort:(int)port
+{
+  if (port < 0 || port >= kMaxPorts)
+    return;
+  std::lock_guard lock(_mutex);
+  auto& state = _ports[port];
+  state.pointerX = normX;
+  state.pointerY = normY;
+  state.pointerVisible = visible ? true : false;
+  if (_runtime)
+    _runtime->SetWiiPointerState(port, normX, -normY, state.pointerVisible);
+}
+
+- (void)hidePointerForPort:(int)port
+{
+  [self setPointerNormalizedX:0.0 normalizedY:0.0 visible:NO forPort:port];
+}
+
+- (void)applyCurrentStateLockedForPort:(int)port forceAll:(BOOL)forceAll
 {
   if (!_runtime)
     return;
 
+  auto& state = _ports[port];
   const auto now = std::chrono::steady_clock::now();
-  const RHFWiiButtonMask desired = _touchMask | _controllerMask | _pulseMask;
+  const RHFWiiButtonMask desired = state.touchMask | state.controllerMask | state.pulseMask;
 
   for (size_t i = 0; i < kButtonMappings.size(); ++i)
   {
     const auto& m = kButtonMappings[i];
     const bool wantPressed = (desired & m.mask) != 0;
-    const bool wasPressed = (_lastAppliedMask & m.mask) != 0;
+    const bool wasPressed = (state.lastAppliedMask & m.mask) != 0;
 
     if (wantPressed)
     {
-      _releasePending[i] = false;
+      state.releasePending[i] = false;
       if (!wasPressed || forceAll)
       {
-        _pressTimestamps[i] = now;
-        _runtime->SetWiiControlState(0, m.control, 1.0);
-        _lastAppliedMask |= m.mask;
+        state.pressTimestamps[i] = now;
+        _runtime->SetWiiControlState(port, m.control, 1.0);
+        state.lastAppliedMask |= m.mask;
       }
       continue;
     }
@@ -201,16 +275,16 @@ constexpr auto kMinTapPulseDuration = std::chrono::milliseconds(18);
     // If tapped faster than 18 ms, finish the remaining milliseconds so 60 Hz WPAD catches it.
     if (wasPressed)
     {
-      const auto elapsed = now - _pressTimestamps[i];
+      const auto elapsed = now - state.pressTimestamps[i];
       if (elapsed >= kMinTapPulseDuration || forceAll)
       {
-        _releasePending[i] = false;
-        _runtime->SetWiiControlState(0, m.control, 0.0);
-        _lastAppliedMask &= ~m.mask;
+        state.releasePending[i] = false;
+        _runtime->SetWiiControlState(port, m.control, 0.0);
+        state.lastAppliedMask &= ~m.mask;
       }
-      else if (!_releasePending[i])
+      else if (!state.releasePending[i])
       {
-        _releasePending[i] = true;
+        state.releasePending[i] = true;
         const auto remainingNs =
             std::chrono::duration_cast<std::chrono::nanoseconds>(kMinTapPulseDuration - elapsed)
                 .count();
@@ -220,23 +294,24 @@ constexpr auto kMinTapPulseDuration = std::chrono::milliseconds(18);
           if (!strongSelf)
             return;
           std::lock_guard innerLock(strongSelf->_mutex);
-          if (!strongSelf->_releasePending[i])
+          auto& innerState = strongSelf->_ports[port];
+          if (!innerState.releasePending[i])
             return;
           const RHFWiiButtonMask latest =
-              strongSelf->_touchMask | strongSelf->_controllerMask | strongSelf->_pulseMask;
+              innerState.touchMask | innerState.controllerMask | innerState.pulseMask;
           if ((latest & m.mask) == 0)
           {
-            strongSelf->_releasePending[i] = false;
+            innerState.releasePending[i] = false;
             if (strongSelf->_runtime)
-              strongSelf->_runtime->SetWiiControlState(0, m.control, 0.0);
-            strongSelf->_lastAppliedMask &= ~m.mask;
+              strongSelf->_runtime->SetWiiControlState(port, m.control, 0.0);
+            innerState.lastAppliedMask &= ~m.mask;
           }
         });
       }
     }
     else if (forceAll)
     {
-      _runtime->SetWiiControlState(0, m.control, 0.0);
+      _runtime->SetWiiControlState(port, m.control, 0.0);
     }
   }
 }

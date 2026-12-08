@@ -27,8 +27,10 @@ NS_ASSUME_NONNULL_BEGIN
 @interface RHFGameControllerBridge : NSObject
 
 @property(nonatomic, readonly) BOOL hasConnectedController;
+@property(nonatomic, readonly) NSInteger connectedControllerCount;
 @property(nonatomic, readonly) RHFControllerFamily connectedControllerFamily;
 @property(nonatomic, readonly, copy, nullable) NSString* connectedControllerName;
+@property(nonatomic, readonly, copy, nullable) NSString* secondaryControllerName;
 @property(nonatomic, readonly) BOOL isUsingAppleTVRemote;
 
 // When YES (default on macOS), controller inputs are gated while the app is inactive.
@@ -42,6 +44,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic, assign) RHFRemotePlayPauseMode remotePlayPauseMode;
 
 @property(nonatomic, copy, nullable) void (^onControllerMaskChanged)(RHFWiiButtonMask mask);
+@property(nonatomic, copy, nullable) void (^onSecondaryControllerMaskChanged)(RHFWiiButtonMask mask);
 @property(nonatomic, copy, nullable) void (^onConnectionChanged)(BOOL connected);
 @property(nonatomic, copy, nullable) void (^onRemoteMenuPressed)(void);
 

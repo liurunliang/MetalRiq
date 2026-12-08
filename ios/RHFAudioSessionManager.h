@@ -13,6 +13,10 @@ extern NSNotificationName const RHFAudioSessionRouteLatencyChangedNotification;
 - (void)configureForLowLatency;
 - (void)reactivateSession;
 
+// Optional hardware echo-cancelled microphone capture for Voice Play (iOS only; no-op on tvOS).
+@property(nonatomic, assign) BOOL voicePlayEnabled;
++ (void)requestMicrophonePermission:(void (^)(BOOL granted))completion;
+
 @property(nonatomic, readonly) double currentIOBufferDurationMs;
 @property(nonatomic, readonly) double currentOutputLatencyMs;
 @property(nonatomic, readonly) double currentSampleRate;

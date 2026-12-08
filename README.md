@@ -18,7 +18,7 @@ Zero-JIT native Apple Silicon static recompilation runtime & host port for **mac
   - iOS / tvOS: Custom `CoreAudioIOSStream` (RemoteIO AudioUnit) with low-latency `AVAudioSession` management and Bluetooth latency warning banner.
 - **Multi-Platform Native Hosts**:
   - **macOS (`src/`, `macos/`)**: Standalone binary & `.app` bundle with BYOD disc importer UI, keyboard + native `GameController` support.
-  - **iOS / iPadOS (`ios/`)**: Fullscreen landscape Metal view, low-latency touch controls with haptics & customizable opacity, auto-hiding overlay when a physical Bluetooth controller connects, in-app BYOD `.rvz`/`.iso`/`.wbfs` importer, and built-in save unlocker.
+  - **iOS / iPadOS (`ios/`)**: Fullscreen landscape Metal view with real-time ambient letterbox border glow, Touchable-style per-stage adaptive full-screen split touch with finger glow (`A` / `A+B` / `B` + automatic Remix accumulation, plus optional Classic corner pad mode), native Wii IR (`DPD`) direct menu touch (tap/drag menus, 50-stage grid, pause dialog, and *Police Call* keypad), iOS 26 Liquid Glass (`UIGlassEffect`) controls with iPad top-letterbox bar placement, loading-transition auto-hide, 2P shared-screen & dual-controller multiplayer support, optional hardware echo-cancelled Voice Play (`VoiceProcessingIO`), haptics, in-app BYOD `.rvz`/`.iso`/`.wbfs` importer, and built-in save unlocker.
   - **tvOS (`tvos/`)**: Apple TV host with Siri Remote / GameController navigation, `NSUserDefaults` persistent save backup (`RHFTVSaveSync`) against `Library/Caches` eviction, Settings.bundle tools, and full-screen `TVTopShelfExtension`.
 - **Compliance Audit Scripts**: `tools/audit_zero_jit.sh` and `tools/audit_ios_app.sh` verify zero JIT/RWX symbols, system-only frameworks, and BYOD hygiene.
 
@@ -123,3 +123,7 @@ New files added inside `patches/recompcore-dolphin.patch` are licensed under **`
 - [RecompCore](https://github.com/ExpansionPak/RecompCore) & [Dolphin Emulator](https://dolphin-emu.org/) (`GPL-2.0-or-later`, GPLv3-compatible)
 - [DolRecomp](https://github.com/ExpansionPak/DolRecomp) (`GPL-3.0`)
 - [curl](https://curl.se/) (MIT-like curl license; `patches/curl-apple-pipe2.patch`)
+
+### Touch Design Attribution
+
+The iOS / iPadOS touch interaction design — including Liquid Glass (`UIGlassEffect`) auxiliary controls, per-stage adaptive split-screen touch areas with finger glow, direct menu touching, ambient letterbox border glow, 2P shared-screen touch, and echo-cancelled Voice Play — is inspired by and adapted from **[Touchable](https://github.com/MZhao-ouo/Touchable)** by **mzhao** (`MIT License`).

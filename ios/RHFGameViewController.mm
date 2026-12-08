@@ -1,5 +1,6 @@
 #import "RHFGameViewController.h"
 
+#import "RHFAmbientGlowView.h"
 #import "RHFAudioSessionManager.h"
 #import "RHFDiscImporter.h"
 #import "RHFGameControllerBridge.h"
@@ -7,11 +8,15 @@
 #import "RHFRhythmInputMixer.h"
 #import "RHFRhythmTouchView.h"
 #import "RHFSaveUnlocker.h"
+#import "RHFSceneTouchClassifier.h"
 
 #include "moderngekko/module_abi.h"
 #include "moderngekko/runtime.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <cstdint>
 #include <memory>
 #include <pthread.h>
 #include <thread>
@@ -22,17 +27,118 @@ namespace
 {
 NSString* const kPrefHapticsKey = @"rhf.hapticsEnabled";
 NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
+NSString* const kPrefLayoutStyleKey = @"rhf.touchLayoutStyle";
+NSString* const kPrefAmbientGlowKey = @"rhf.ambientGlowEnabled";
+NSString* const kPrefVoicePlayKey = @"rhf.voicePlayEnabled";
+NSString* const kPrefVoiceSensitivityKey = @"rhf.voicePlaySensitivity";
+NSString* const kPrefVoiceDelayHintShownKey = @"rhf.voiceDelayHintShown";
+
+constexpr int kVoiceSensitivityLow = 0;
+constexpr int kVoiceSensitivityMedium = 1;
+constexpr int kVoiceSensitivityHigh = 2;
+
+struct VoiceThreshold
+{
+  float floorLevel;
+  float ratio;
+  NSString* label;
+};
+
+VoiceThreshold ThresholdForSensitivity(int level)
+{
+  switch (level)
+  {
+  case kVoiceSensitivityLow:
+    return {0.18f, 6.0f, @"低"};
+  case kVoiceSensitivityHigh:
+    return {0.05f, 4.0f, @"高"};
+  default:
+    return {0.10f, 5.0f, @"中"};
+  }
+}
+
+struct VoiceDetectorState
+{
+  std::atomic<bool> armed{false};
+  std::atomic<float> floorLevel{0.10f};
+  std::atomic<float> ratio{5.0f};
+  float runningAverage = 0.0f;
+  double quietSeconds = 1.0;
+  __unsafe_unretained RHFRhythmInputMixer* mixer = nil;
+};
+
+void RHFVoiceInputCallback(const float* samples, std::uint32_t frames, int sample_rate,
+                           void* user_data)
+{
+  auto* state = static_cast<VoiceDetectorState*>(user_data);
+  if (!state || !samples || frames == 0 || sample_rate <= 0)
+    return;
+
+  const float floorLevel = state->floorLevel.load(std::memory_order_relaxed);
+  const float ratio = state->ratio.load(std::memory_order_relaxed);
+  const double invRate = 1.0 / static_cast<double>(sample_rate);
+
+  for (std::uint32_t start = 0; start < frames; start += 32)
+  {
+    const std::uint32_t end = std::min(frames, start + 32);
+    float peak = 0.0f;
+    for (std::uint32_t i = start; i < end; ++i)
+      peak = std::max(peak, std::fabs(samples[i]));
+
+    state->quietSeconds += static_cast<double>(end - start) * invRate;
+    if (peak > floorLevel && peak > state->runningAverage * ratio + 0.01f &&
+        state->quietSeconds > 0.095)
+    {
+      state->quietSeconds = 0.0;
+      if (state->armed.load(std::memory_order_relaxed) && state->mixer)
+        [state->mixer pulseButtons:RHFWiiButtonA durationMs:24 forPort:0];
+    }
+    state->runningAverage += (peak - state->runningAverage) * 0.005f;
+  }
+}
+
+void RHFAmbientGridCallbackBridge(const std::uint8_t* rgba, std::uint32_t width,
+                                  std::uint32_t height, void* user_data)
+{
+  RHFAmbientGlowView* glowView = (__bridge RHFAmbientGlowView*)user_data;
+  if (glowView)
+    [glowView updateWithRGBA16x9:rgba width:width height:height];
+}
+
+void RHFDiscFileReadCallbackBridge(const char* path, void* user_data);
+}  // namespace
+
+@interface RHFGameViewController ()
+- (void)handleDiscFileReadPath:(const char*)path;
+@end
+
+namespace
+{
+void RHFDiscFileReadCallbackBridge(const char* path, void* user_data)
+{
+  RHFGameViewController* vc = (__bridge RHFGameViewController*)user_data;
+  if (vc)
+    [vc handleDiscFileReadPath:path];
+}
 }  // namespace
 
 @implementation RHFGameViewController
 {
+  RHFAmbientGlowView* _ambientGlowView;
   RHFMetalView* _metalView;
   RHFRhythmTouchView* _touchView;
   UILabel* _bannerLabel;
   UILabel* _controllerToastLabel;
   uint64_t _controllerToastToken;
+  uint64_t _loadingClearToken;
   RHFRhythmInputMixer* _inputMixer;
   RHFGameControllerBridge* _controllerBridge;
+  RHFSceneTouchClassifier* _sceneClassifier;
+
+  BOOL _voicePlayEnabled;
+  int _voiceSensitivity;
+  BOOL _settingsPresented;
+  VoiceDetectorState _voiceState;
 
   std::unique_ptr<moderngekko::Runtime> _runtime;
   std::thread _runtimeThread;
@@ -51,15 +157,39 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
   const CGFloat opacity = ([defaults objectForKey:kPrefOpacityKey] != nil)
                               ? [defaults doubleForKey:kPrefOpacityKey]
                               : 0.72;
+  const RHFControlLayoutStyle layoutStyle =
+      ([defaults objectForKey:kPrefLayoutStyleKey] != nil)
+          ? static_cast<RHFControlLayoutStyle>([defaults integerForKey:kPrefLayoutStyleKey])
+          : RHFControlLayoutStyleTouchable;
+  const BOOL ambientGlow = ([defaults objectForKey:kPrefAmbientGlowKey] != nil)
+                               ? [defaults boolForKey:kPrefAmbientGlowKey]
+                               : YES;
+  _voicePlayEnabled = ([defaults objectForKey:kPrefVoicePlayKey] != nil)
+                          ? [defaults boolForKey:kPrefVoicePlayKey]
+                          : NO;
+  _voiceSensitivity = ([defaults objectForKey:kPrefVoiceSensitivityKey] != nil)
+                          ? static_cast<int>([defaults integerForKey:kPrefVoiceSensitivityKey])
+                          : kVoiceSensitivityMedium;
+  _settingsPresented = NO;
 
   _inputMixer = [[RHFRhythmInputMixer alloc] init];
+  _sceneClassifier = [[RHFSceneTouchClassifier alloc] init];
+
+  _voiceState.mixer = _inputMixer;
+  [self syncVoiceThresholdAtomics];
+
+  _ambientGlowView = [[RHFAmbientGlowView alloc] initWithFrame:self.view.bounds];
+  _ambientGlowView.glowEnabled = ambientGlow;
+  [self.view addSubview:_ambientGlowView];
 
   _metalView = [[RHFMetalView alloc] initWithFrame:self.view.bounds];
   [self.view addSubview:_metalView];
 
   _touchView = [[RHFRhythmTouchView alloc] initWithFrame:self.view.bounds];
+  _touchView.layoutStyle = layoutStyle;
   _touchView.hapticsEnabled = haptics;
   _touchView.overlayOpacity = opacity;
+  _touchView.sceneDescriptor = _sceneClassifier.currentDescriptor;
   [self.view addSubview:_touchView];
 
   _bannerLabel = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -101,7 +231,34 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
   _touchView.onTouchMaskChanged = ^(RHFWiiButtonMask mask) {
     RHFGameViewController* strongSelf = weakSelf;
     if (strongSelf)
-      [strongSelf->_inputMixer setTouchMask:mask];
+    {
+      [strongSelf->_inputMixer setTouchMask:mask forPort:0];
+      [strongSelf refreshVoicePlayArmedState];
+    }
+  };
+
+  _touchView.onSecondaryTouchMaskChanged = ^(RHFWiiButtonMask mask) {
+    RHFGameViewController* strongSelf = weakSelf;
+    if (strongSelf)
+      [strongSelf->_inputMixer setTouchMask:mask forPort:1];
+  };
+
+  _touchView.onMenuPointerUpdated = ^(double normX, double normY, BOOL visible) {
+    RHFGameViewController* strongSelf = weakSelf;
+    if (strongSelf)
+      [strongSelf->_inputMixer setPointerNormalizedX:normX
+                                         normalizedY:normY
+                                             visible:visible
+                                             forPort:0];
+  };
+
+  _touchView.onPulseButtonsRequested = ^(RHFWiiButtonMask mask, uint32_t durationMs, int port) {
+    RHFGameViewController* strongSelf = weakSelf;
+    if (strongSelf)
+    {
+      [strongSelf->_inputMixer pulseButtons:mask durationMs:durationMs forPort:port];
+      [strongSelf refreshVoicePlayArmedState];
+    }
   };
 
   _touchView.onSettingsButtonTapped = ^{
@@ -114,28 +271,44 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
   _controllerBridge.onControllerMaskChanged = ^(RHFWiiButtonMask mask) {
     RHFGameViewController* strongSelf = weakSelf;
     if (strongSelf)
-      [strongSelf->_inputMixer setControllerMask:mask];
+      [strongSelf->_inputMixer setControllerMask:mask forPort:0];
+  };
+  _controllerBridge.onSecondaryControllerMaskChanged = ^(RHFWiiButtonMask mask) {
+    RHFGameViewController* strongSelf = weakSelf;
+    if (strongSelf)
+      [strongSelf->_inputMixer setControllerMask:mask forPort:1];
   };
   _controllerBridge.onConnectionChanged = ^(BOOL connected) {
     RHFGameViewController* strongSelf = weakSelf;
     if (!strongSelf)
       return;
-    strongSelf->_touchView.physicalControllerConnected = connected;
+    const NSInteger count = strongSelf->_controllerBridge.connectedControllerCount;
+    strongSelf->_touchView.connectedControllerCount = count;
     if (!connected)
       [strongSelf->_inputMixer clearControllerInputsImmediately];
+    else if (count < 2)
+      [strongSelf->_inputMixer clearControllerInputsImmediatelyForPort:1];
 
-    if (connected)
+    if (count >= 2)
+    {
+      NSString* p1 = strongSelf->_controllerBridge.connectedControllerName ?: @"1P 手柄";
+      NSString* p2 = strongSelf->_controllerBridge.secondaryControllerName ?: @"2P 手柄";
+      [strongSelf showControllerToast:
+                      [NSString stringWithFormat:@"已连接双人手柄：%@ / %@（触控已隐藏）", p1, p2]];
+    }
+    else if (connected)
     {
       NSString* name = strongSelf->_controllerBridge.connectedControllerName ?: @"物理手柄";
-      [strongSelf showControllerToast:[NSString stringWithFormat:@"已连接 1P 手柄：%@（控制 UI 已隐藏）", name]];
+      [strongSelf showControllerToast:
+                      [NSString stringWithFormat:@"已连接 1P 手柄：%@（1P 触控已隐藏）", name]];
     }
     else
     {
-      [strongSelf showControllerToast:@"1P 手柄已断开（已恢复触屏控制）"];
+      [strongSelf showControllerToast:@"手柄已断开（已恢复触屏控制）"];
     }
   };
   [_controllerBridge startObserving];
-  _touchView.physicalControllerConnected = _controllerBridge.hasConnectedController;
+  _touchView.connectedControllerCount = _controllerBridge.connectedControllerCount;
 
   NSNotificationCenter* nc = [NSNotificationCenter defaultCenter];
   [nc addObserver:self
@@ -208,7 +381,110 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
   [self stopRuntimeSynchronously];
 }
 
-// Landscape-only centered 16:9 Metal canvas with translucent touch overlay inside safe area.
+#pragma mark - Scene Classifier & Voice Play Helpers
+
+- (void)handleDiscFileReadPath:(const char*)path
+{
+  RHFSceneTouchDescriptor updated{};
+  if (![_sceneClassifier feedDiscPath:path outDescriptor:&updated])
+    return;
+
+  __weak RHFGameViewController* weakSelf = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    RHFGameViewController* strongSelf = weakSelf;
+    if (!strongSelf)
+      return;
+    strongSelf->_touchView.sceneDescriptor = updated;
+    [strongSelf refreshVoicePlayArmedState];
+
+    if (updated.isTransitionLoading)
+    {
+      const uint64_t token = ++strongSelf->_loadingClearToken;
+      dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(450 * NSEC_PER_MSEC)),
+                     dispatch_get_main_queue(), ^{
+                       RHFGameViewController* inner = weakSelf;
+                       if (!inner || inner->_loadingClearToken != token)
+                         return;
+                       RHFSceneTouchDescriptor settled{};
+                       if ([inner->_sceneClassifier clearTransitionLoadingOutDescriptor:&settled])
+                       {
+                         inner->_touchView.sceneDescriptor = settled;
+                         [inner refreshVoicePlayArmedState];
+                       }
+                     });
+    }
+  });
+}
+
+- (void)syncVoiceThresholdAtomics
+{
+  const VoiceThreshold t = ThresholdForSensitivity(_voiceSensitivity);
+  _voiceState.floorLevel.store(t.floorLevel, std::memory_order_relaxed);
+  _voiceState.ratio.store(t.ratio, std::memory_order_relaxed);
+}
+
+- (void)refreshVoicePlayArmedState
+{
+  const RHFSceneTouchDescriptor desc = _touchView.sceneDescriptor;
+  const bool armed = _voicePlayEnabled && (desc.mode == RHFSceneTouchModeGameplay1P) &&
+                     !_isPausedByLifecycle.load(std::memory_order_relaxed) &&
+                     !_touchView.isPauseMenuTouchActive && !_settingsPresented;
+  _voiceState.armed.store(armed, std::memory_order_relaxed);
+}
+
+- (void)syncAmbientCallbackWithRuntime
+{
+  if (!_runtime)
+    return;
+  if (_ambientGlowView.glowEnabled)
+  {
+    _runtime->SetAmbientGridCallback(&RHFAmbientGridCallbackBridge,
+                                     (__bridge void*)_ambientGlowView);
+  }
+  else
+  {
+    _runtime->SetAmbientGridCallback(nullptr, nullptr);
+  }
+}
+
+- (void)applyVoicePlayEnabled:(BOOL)enabled showHintIfFirstTime:(BOOL)showHint
+{
+  _voicePlayEnabled = enabled;
+  [[NSUserDefaults standardUserDefaults] setBool:enabled forKey:kPrefVoicePlayKey];
+
+  RHFAudioSessionManager* audio = [RHFAudioSessionManager sharedManager];
+  audio.voicePlayEnabled = enabled;
+
+  if (enabled)
+  {
+    _voiceState.runningAverage = 0.0f;
+    _voiceState.quietSeconds = 1.0;
+    [self syncVoiceThresholdAtomics];
+    moderngekko::Runtime::SetVoiceInputConfig(true, &RHFVoiceInputCallback, &_voiceState);
+    if (showHint)
+    {
+      NSUserDefaults* defaults = [NSUserDefaults standardUserDefaults];
+      if (![defaults boolForKey:kPrefVoiceDelayHintShownKey])
+      {
+        [defaults setBool:YES forKey:kPrefVoiceDelayHintShownKey];
+        [self showSimpleAlertWithTitle:@"声音游玩已开启"
+                               message:@"在单人节奏关卡中，拍手或轻敲桌面将触发按键 A（已启用硬件回声消除，菜单与双人关卡中自动暂停）。\n\n佩戴有线耳机或在安静环境下识别最准确；若感觉略慢，可适当提高灵敏度。"];
+      }
+    }
+  }
+  else
+  {
+    _voiceState.armed.store(false, std::memory_order_relaxed);
+    moderngekko::Runtime::SetVoiceInputConfig(false, nullptr, nullptr);
+  }
+
+  [self refreshVoicePlayArmedState];
+}
+
+#pragma mark - Layout
+
+// Landscape-only centered 16:9 Metal canvas with fullscreen ambient letterbox glow behind it
+// and Touchable adaptive overlay above it.
 - (void)updateAdaptiveLayoutForSize:(CGSize)size
 {
   if (size.width < 10.0 || size.height < 10.0)
@@ -228,26 +504,55 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
   }
   const CGFloat videoX = (size.width - videoW) * 0.5;
   const CGFloat videoY = (size.height - videoH) * 0.5;
-  _metalView.frame = CGRectMake(floor(videoX), floor(videoY), floor(videoW), floor(videoH));
-  _touchView.frame = bounds;
+  const CGRect videoFrame = CGRectMake(floor(videoX), floor(videoY), floor(videoW), floor(videoH));
 
-  const CGFloat bannerW = MIN(340.0, safeRect.size.width - 96.0);
+  _ambientGlowView.frame = bounds;
+  _ambientGlowView.videoFrame = videoFrame;
+  _metalView.frame = videoFrame;
+  _touchView.frame = bounds;
+  _touchView.videoCanvasFrame = videoFrame;
+
+  const CGFloat bannerW = MIN(340.0, safeRect.size.width - 140.0);
   _bannerLabel.frame = CGRectMake(safeRect.origin.x + (safeRect.size.width - bannerW) * 0.5,
                                   safeRect.origin.y + 8.0, bannerW, 26.0);
 
-  const CGFloat toastW = MIN(360.0, safeRect.size.width - 48.0);
+  const CGFloat toastW = MIN(380.0, safeRect.size.width - 48.0);
   _controllerToastLabel.frame =
       CGRectMake(safeRect.origin.x + (safeRect.size.width - toastW) * 0.5,
                  CGRectGetMaxY(safeRect) - 36.0, toastW, 28.0);
 }
+
+#pragma mark - Runtime Lifecycle
 
 - (void)startRuntimeIfNeeded
 {
   if (_bootStarted.exchange(true))
     return;
 
+  [_sceneClassifier reset];
+  _touchView.sceneDescriptor = _sceneClassifier.currentDescriptor;
+  [_ambientGlowView resetGlow];
+
   [RHFDiscImporter ensureDefaultWiimoteConfig];
-  [[RHFAudioSessionManager sharedManager] configureForLowLatency];
+  RHFAudioSessionManager* audio = [RHFAudioSessionManager sharedManager];
+  audio.voicePlayEnabled = _voicePlayEnabled;
+  [audio configureForLowLatency];
+
+  if (_voicePlayEnabled)
+  {
+    _voiceState.runningAverage = 0.0f;
+    _voiceState.quietSeconds = 1.0;
+    [self syncVoiceThresholdAtomics];
+    moderngekko::Runtime::SetVoiceInputConfig(true, &RHFVoiceInputCallback, &_voiceState);
+    [RHFAudioSessionManager requestMicrophonePermission:^(BOOL granted) {
+      if (!granted)
+        [self applyVoicePlayEnabled:NO showHintIfFirstTime:NO];
+    }];
+  }
+  else
+  {
+    moderngekko::Runtime::SetVoiceInputConfig(false, nullptr, nullptr);
+  }
 
   const ModernGekkoModuleDesc* desc = staticrecomp_get_module();
   if (!desc)
@@ -273,6 +578,8 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
   config.hash_assets = false;
   config.show_fps_in_title = false;
   config.enable_touch_input_overrider = true;
+  config.disc_file_read_callback = &RHFDiscFileReadCallbackBridge;
+  config.disc_file_read_user_data = (__bridge void*)self;
   config.native_render_surface = (__bridge void*)_metalView.metalLayer;
   config.native_render_scale = (float)_metalView.metalLayer.contentsScale;
 
@@ -286,9 +593,11 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
 
   _runtime = std::move(created.runtime);
   [_inputMixer attachRuntime:_runtime.get()];
+  [self syncAmbientCallbackWithRuntime];
+  [self refreshVoicePlayArmedState];
 
-  // Run ModernGekko::Runtime on a dedicated user-interactive background thread so UIKit main thread
-  // remains 100% responsive for raw touchesBegan / touchesEnded and iPhone Duo layout transitions.
+  // Run ModernGekko::Runtime on a dedicated background thread so UIKit main thread
+  // remains 100% responsive for raw touchesBegan / touchesEnded and touch glow animations.
   moderngekko::Runtime* rawRuntime = _runtime.get();
   __weak RHFGameViewController* weakSelf = self;
   _runtimeThread = std::thread([rawRuntime, weakSelf]() {
@@ -307,15 +616,23 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
 
 - (void)stopRuntimeSynchronously
 {
+  _voiceState.armed.store(false, std::memory_order_relaxed);
+  moderngekko::Runtime::SetVoiceInputConfig(false, nullptr, nullptr);
+  ++_loadingClearToken;
+
   [_touchView clearActiveTouches];
   [_inputMixer clearAllTransientInputs];
   [_inputMixer attachRuntime:nullptr];
 
   if (_runtime)
+  {
+    _runtime->SetAmbientGridCallback(nullptr, nullptr);
     _runtime->RequestStop();
+  }
   if (_runtimeThread.joinable())
     _runtimeThread.join();
   _runtime.reset();
+  [_ambientGlowView resetGlow];
   _bootStarted.store(false);
 }
 
@@ -326,6 +643,7 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
   [UIApplication sharedApplication].idleTimerDisabled = NO;
   if (_runtime && !_isPausedByLifecycle.exchange(true))
   {
+    [self refreshVoicePlayArmedState];
     _runtime->Pause();
     _runtime->WaitUntilPaused(400);
   }
@@ -349,11 +667,13 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
   {
     _runtime->Resume();
     _runtime->NotifySurfaceResized();
+    [self refreshVoicePlayArmedState];
   }
 }
 
 - (void)handleAudioPauseNotification
 {
+  _voiceState.armed.store(false, std::memory_order_relaxed);
   if (_runtime)
     _runtime->Pause();
 }
@@ -361,8 +681,13 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
 - (void)handleAudioResumeNotification
 {
   if (_runtime && !_isPausedByLifecycle.load())
+  {
     _runtime->Resume();
+    [self refreshVoicePlayArmedState];
+  }
 }
+
+#pragma mark - Banners & Toasts
 
 - (void)updateBluetoothLatencyBanner
 {
@@ -408,28 +733,117 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
                  });
 }
 
+#pragma mark - Quick Settings
+
+- (void)markSettingsClosed
+{
+  _settingsPresented = NO;
+  [self refreshVoicePlayArmedState];
+}
+
+- (NSString*)sceneStatusSummary
+{
+  const RHFSceneTouchDescriptor d = _touchView.sceneDescriptor;
+  switch (d.mode)
+  {
+  case RHFSceneTouchModeMenu:
+    return @"菜单（原生 IR 直触）";
+  case RHFSceneTouchModeGameplay2P:
+    return d.twoPlayerUsesABChord ? @"双人同屏（1P/2P · A + A+B）" : @"双人同屏（1P/2P · 纯 A）";
+  case RHFSceneTouchModeGameplay1P:
+    if (d.leftZoneKind == RHFLeftZoneA)
+      return @"单人关卡（全屏 A）";
+    if (d.leftZoneKind == RHFLeftZoneB)
+      return @"单人关卡（左 B / 右 A）";
+    return @"单人关卡（左 A+B / 右 A）";
+  }
+  return @"菜单";
+}
+
 - (void)presentQuickSettings
 {
   [_touchView clearActiveTouches];
   [_inputMixer clearAllTransientInputs];
+  _settingsPresented = YES;
+  [self refreshVoicePlayArmedState];
 
   RHFAudioSessionManager* audio = [RHFAudioSessionManager sharedManager];
   const double fps = _runtime ? _runtime->GetCurrentFPS() : 0.0;
   NSString* dataSource =
       [RHFDiscImporter isUsingBundledGameData] ? @"内置资源 (SOMJ01)" : @"沙盒导入 (SOMJ01)";
-  NSString* controllerStatus =
-      _controllerBridge.hasConnectedController
-          ? [NSString stringWithFormat:@"%@（1P · 控制 UI 已隐藏）",
-                                       _controllerBridge.connectedControllerName ?: @"物理手柄"]
-          : @"未连接（触屏模式）";
-  NSString* msg = [NSString stringWithFormat:@"帧率：%.1f FPS\n资源：%@\n手柄：%@\n音频：%@", fps,
-                                             dataSource, controllerStatus,
-                                             audio.currentRouteSummary];
+  NSString* controllerStatus = nil;
+  if (_controllerBridge.connectedControllerCount >= 2)
+  {
+    controllerStatus = [NSString
+        stringWithFormat:@"%@ + %@（1P/2P）",
+                         _controllerBridge.connectedControllerName ?: @"1P",
+                         _controllerBridge.secondaryControllerName ?: @"2P"];
+  }
+  else if (_controllerBridge.hasConnectedController)
+  {
+    controllerStatus = [NSString
+        stringWithFormat:@"%@（1P 手柄）",
+                         _controllerBridge.connectedControllerName ?: @"物理手柄"];
+  }
+  else
+  {
+    controllerStatus = @"未连接（触屏模式）";
+  }
+  NSString* msg = [NSString stringWithFormat:@"帧率：%.1f FPS · 场景：%@\n资源：%@\n手柄：%@\n音频：%@",
+                                             fps, [self sceneStatusSummary], dataSource,
+                                             controllerStatus, audio.currentRouteSummary];
 
   UIAlertController* sheet =
       [UIAlertController alertControllerWithTitle:@"节奏天国 · 快捷设置"
                                           message:msg
                                    preferredStyle:UIAlertControllerStyleActionSheet];
+
+  const BOOL isTouchable = (_touchView.layoutStyle == RHFControlLayoutStyleTouchable);
+  NSString* layoutTitle =
+      isTouchable ? @"触控模式：Touchable 全屏自适应盲操（点击切换）"
+                  : @"触控模式：经典虚拟按键（点击切换）";
+  [sheet addAction:[UIAlertAction
+                       actionWithTitle:layoutTitle
+                                 style:UIAlertActionStyleDefault
+                               handler:^(UIAlertAction* a) {
+                                 (void)a;
+                                 const RHFControlLayoutStyle next =
+                                     isTouchable ? RHFControlLayoutStyleClassic
+                                                 : RHFControlLayoutStyleTouchable;
+                                 self->_touchView.layoutStyle = next;
+                                 [[NSUserDefaults standardUserDefaults]
+                                     setInteger:static_cast<NSInteger>(next)
+                                         forKey:kPrefLayoutStyleKey];
+                                 [self markSettingsClosed];
+                               }]];
+
+  NSString* glowTitle =
+      _ambientGlowView.glowEnabled ? @"环境光黑边：已开启" : @"环境光黑边：已关闭";
+  [sheet addAction:[UIAlertAction
+                       actionWithTitle:glowTitle
+                                 style:UIAlertActionStyleDefault
+                               handler:^(UIAlertAction* a) {
+                                 (void)a;
+                                 const BOOL next = !self->_ambientGlowView.glowEnabled;
+                                 self->_ambientGlowView.glowEnabled = next;
+                                 [[NSUserDefaults standardUserDefaults] setBool:next
+                                                                         forKey:kPrefAmbientGlowKey];
+                                 [self syncAmbientCallbackWithRuntime];
+                                 [self markSettingsClosed];
+                               }]];
+
+  const VoiceThreshold vt = ThresholdForSensitivity(_voiceSensitivity);
+  NSString* voiceTitle =
+      _voicePlayEnabled
+          ? [NSString stringWithFormat:@"声音游玩（拍手触发 A）：已开启 · 灵敏度 %@", vt.label]
+          : @"声音游玩（拍手触发 A）：已关闭";
+  [sheet addAction:[UIAlertAction
+                       actionWithTitle:voiceTitle
+                                 style:UIAlertActionStyleDefault
+                               handler:^(UIAlertAction* a) {
+                                 (void)a;
+                                 [self presentVoicePlayMenu];
+                               }]];
 
   NSString* hapticTitle =
       _touchView.hapticsEnabled ? @"触觉震动反馈：已开启" : @"触觉震动反馈：已关闭";
@@ -442,10 +856,12 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
                                  [[NSUserDefaults standardUserDefaults]
                                      setBool:self->_touchView.hapticsEnabled
                                       forKey:kPrefHapticsKey];
+                                 [self markSettingsClosed];
                                }]];
 
   NSString* opacityTitle =
-      [NSString stringWithFormat:@"覆盖层透明度：%.0f%% (点击切换)", _touchView.overlayOpacity * 100.0];
+      [NSString stringWithFormat:@"覆盖层 / 水印透明度：%.0f%%（点击切换）",
+                                 _touchView.overlayOpacity * 100.0];
   [sheet addAction:[UIAlertAction
                        actionWithTitle:opacityTitle
                                  style:UIAlertActionStyleDefault
@@ -457,6 +873,7 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
                                  self->_touchView.overlayOpacity = next;
                                  [[NSUserDefaults standardUserDefaults] setDouble:next
                                                                            forKey:kPrefOpacityKey];
+                                 [self markSettingsClosed];
                                }]];
 
   [sheet addAction:[UIAlertAction
@@ -472,19 +889,93 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
                                  style:UIAlertActionStyleDestructive
                                handler:^(UIAlertAction* a) {
                                  (void)a;
+                                 [self markSettingsClosed];
                                  [self.delegate gameViewControllerDidRequestReimport:self];
                                }]];
 
-  [sheet addAction:[UIAlertAction actionWithTitle:@"返回游戏"
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
+  [sheet addAction:[UIAlertAction
+                       actionWithTitle:@"返回游戏"
+                                 style:UIAlertActionStyleCancel
+                               handler:^(UIAlertAction* a) {
+                                 (void)a;
+                                 [self markSettingsClosed];
+                               }]];
 
-  if (sheet.popoverPresentationController)
+  [self anchorPopoverIfNeeded:sheet];
+  [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)presentVoicePlayMenu
+{
+  const VoiceThreshold cur = ThresholdForSensitivity(_voiceSensitivity);
+  NSString* msg = [NSString
+      stringWithFormat:@"当前状态：%@（灵敏度：%@）\n\n使用 Apple 硬件回声消除（VoiceProcessingIO）过滤游戏扬声器声音，仅在单人关卡内识别拍手/敲击并触发 A 键。",
+                       _voicePlayEnabled ? @"已开启" : @"已关闭", cur.label];
+
+  UIAlertController* sheet =
+      [UIAlertController alertControllerWithTitle:@"声音游玩（实验性）"
+                                          message:msg
+                                   preferredStyle:UIAlertControllerStyleActionSheet];
+
+  NSString* toggleTitle = _voicePlayEnabled ? @"关闭声音游玩" : @"开启声音游玩";
+  [sheet addAction:[UIAlertAction
+                       actionWithTitle:toggleTitle
+                                 style:_voicePlayEnabled ? UIAlertActionStyleDestructive
+                                                         : UIAlertActionStyleDefault
+                               handler:^(UIAlertAction* a) {
+                                 (void)a;
+                                 if (self->_voicePlayEnabled)
+                                 {
+                                   [self applyVoicePlayEnabled:NO showHintIfFirstTime:NO];
+                                   [self markSettingsClosed];
+                                 }
+                                 else
+                                 {
+                                   [RHFAudioSessionManager
+                                       requestMicrophonePermission:^(BOOL granted) {
+                                         if (granted)
+                                         {
+                                           [self applyVoicePlayEnabled:YES
+                                                   showHintIfFirstTime:YES];
+                                         }
+                                         else
+                                         {
+                                           [self showSimpleAlertWithTitle:@"未授予麦克风权限"
+                                                                  message:@"请在 iOS「设置 > 隐私与安全性 > 麦克风」中允许本应用访问麦克风后再开启声音游玩。"];
+                                         }
+                                         [self markSettingsClosed];
+                                       }];
+                                 }
+                               }]];
+
+  NSArray<NSString*>* names = @[ @"灵敏度：低（防误触）", @"灵敏度：中（默认）", @"灵敏度：高（轻拍即触发）" ];
+  for (int i = 0; i < 3; ++i)
   {
-    sheet.popoverPresentationController.sourceView = self.view;
-    sheet.popoverPresentationController.sourceRect =
-        CGRectMake(self.view.bounds.size.width - 44.0, self.view.safeAreaInsets.top + 24.0, 20, 20);
+    NSString* title =
+        (_voiceSensitivity == i) ? [NSString stringWithFormat:@"✓ %@", names[i]] : names[i];
+    [sheet addAction:[UIAlertAction
+                         actionWithTitle:title
+                                   style:UIAlertActionStyleDefault
+                                 handler:^(UIAlertAction* a) {
+                                   (void)a;
+                                   self->_voiceSensitivity = i;
+                                   [[NSUserDefaults standardUserDefaults]
+                                       setInteger:i
+                                           forKey:kPrefVoiceSensitivityKey];
+                                   [self syncVoiceThresholdAtomics];
+                                   [self markSettingsClosed];
+                                 }]];
   }
+
+  [sheet addAction:[UIAlertAction
+                       actionWithTitle:@"返回"
+                                 style:UIAlertActionStyleCancel
+                               handler:^(UIAlertAction* a) {
+                                 (void)a;
+                                 [self markSettingsClosed];
+                               }]];
+
+  [self anchorPopoverIfNeeded:sheet];
   [self presentViewController:sheet animated:YES completion:nil];
 }
 
@@ -505,6 +996,7 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
                                  style:UIAlertActionStyleDefault
                                handler:^(UIAlertAction* a) {
                                  (void)a;
+                                 [self markSettingsClosed];
                                  [self applySaveUnlockMode:RHFUnlockModeStagesOnly];
                                }]];
 
@@ -513,6 +1005,7 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
                                  style:UIAlertActionStyleDefault
                                handler:^(UIAlertAction* a) {
                                  (void)a;
+                                 [self markSettingsClosed];
                                  [self applySaveUnlockMode:RHFUnlockModeAllMedals];
                                }]];
 
@@ -521,6 +1014,7 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
                                  style:UIAlertActionStyleDefault
                                handler:^(UIAlertAction* a) {
                                  (void)a;
+                                 [self markSettingsClosed];
                                  [self applySaveUnlockMode:RHFUnlockModeAllPerfect];
                                }]];
 
@@ -531,21 +1025,31 @@ NSString* const kPrefOpacityKey = @"rhf.overlayOpacity";
                                    style:UIAlertActionStyleDestructive
                                  handler:^(UIAlertAction* a) {
                                    (void)a;
+                                   [self markSettingsClosed];
                                    [self applySaveRestore];
                                  }]];
   }
 
-  [sheet addAction:[UIAlertAction actionWithTitle:@"取消"
-                                            style:UIAlertActionStyleCancel
-                                          handler:nil]];
+  [sheet addAction:[UIAlertAction
+                       actionWithTitle:@"取消"
+                                 style:UIAlertActionStyleCancel
+                               handler:^(UIAlertAction* a) {
+                                 (void)a;
+                                 [self markSettingsClosed];
+                               }]];
 
+  [self anchorPopoverIfNeeded:sheet];
+  [self presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)anchorPopoverIfNeeded:(UIAlertController*)sheet
+{
   if (sheet.popoverPresentationController)
   {
     sheet.popoverPresentationController.sourceView = self.view;
     sheet.popoverPresentationController.sourceRect =
         CGRectMake(self.view.bounds.size.width - 44.0, self.view.safeAreaInsets.top + 24.0, 20, 20);
   }
-  [self presentViewController:sheet animated:YES completion:nil];
 }
 
 - (void)applySaveUnlockMode:(RHFUnlockMode)mode

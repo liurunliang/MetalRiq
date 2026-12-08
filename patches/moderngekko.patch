@@ -191,10 +191,18 @@ index aeafd0e..165ed62 100644
  std::optional<std::string> HashDirectorySha256(const std::filesystem::path& root);
  }  // namespace moderngekko
 diff --git a/include/moderngekko/runtime.hpp b/include/moderngekko/runtime.hpp
-index 0adc855..70dd0cb 100644
+index 0adc855..eec94e7 100644
 --- a/include/moderngekko/runtime.hpp
 +++ b/include/moderngekko/runtime.hpp
-@@ -57,6 +57,21 @@ enum class WindowSystem
+@@ -3,6 +3,7 @@
+ #include "moderngekko/game.hpp"
+ #include "moderngekko/module_abi.h"
+ 
++#include <cstdint>
+ #include <filesystem>
+ #include <memory>
+ #include <optional>
+@@ -57,6 +58,21 @@ enum class WindowSystem
    X11,
  };
  
@@ -216,7 +224,7 @@ index 0adc855..70dd0cb 100644
  struct RuntimeConfig
  {
    std::filesystem::path game_root;
-@@ -70,7 +85,13 @@ struct RuntimeConfig
+@@ -70,7 +86,17 @@ struct RuntimeConfig
    bool headless = false;
    bool fullscreen = false;
    bool allow_interpreter = false;
@@ -227,10 +235,14 @@ index 0adc855..70dd0cb 100644
 +  float native_render_scale = 1.0f;
 +  // Register Dolphin's ciface::Touch Wii input overriders independently of automation.
 +  bool enable_touch_input_overrider = false;
++  // Optional callback invoked when an extracted Wii disc file starts being read (offset 0).
++  using DiscFileReadCallback = void (*)(const char* path, void* user_data);
++  DiscFileReadCallback disc_file_read_callback = nullptr;
++  void* disc_file_read_user_data = nullptr;
    std::optional<std::string> window_title;
    // Boot straight into a savestate instead of from the title screen.
    std::optional<std::filesystem::path> load_state_path;
-@@ -132,6 +153,11 @@ public:
+@@ -132,6 +158,19 @@ public:
    void RequestStop();
    std::optional<RuntimeError> Pause();
    std::optional<RuntimeError> Resume();
@@ -238,15 +250,37 @@ index 0adc855..70dd0cb 100644
 +  void NotifySurfaceResized();
 +  void SetWiiControlState(int port, WiiControl control, double value);
 +  void ClearWiiControlState(int port, WiiControl control);
++  void SetWiiPointerState(int port, double ir_x, double ir_y, bool visible);
++
++  using AmbientGridCallback = void (*)(const std::uint8_t* rgba_data, std::uint32_t width,
++                                       std::uint32_t height, void* user_data);
++  using VoiceInputCallback = void (*)(const float* mono_samples, std::uint32_t frames,
++                                      int sample_rate, void* user_data);
++  void SetAmbientGridCallback(AmbientGridCallback callback, void* user_data);
++  static void SetVoiceInputConfig(bool enabled, VoiceInputCallback callback, void* user_data);
 +  double GetCurrentFPS() const;
  
    const RuntimeConfig& GetConfig() const;
    const GameMetadata& GetGameMetadata() const;
 diff --git a/src/runtime/dolphin_runtime.cpp b/src/runtime/dolphin_runtime.cpp
-index f9b5405..2f1ad46 100644
+index f9b5405..7c11ae7 100644
 --- a/src/runtime/dolphin_runtime.cpp
 +++ b/src/runtime/dolphin_runtime.cpp
-@@ -21,8 +21,10 @@
+@@ -1,6 +1,9 @@
+ #include "moderngekko/runtime.hpp"
+ 
+ #include "AudioCommon/AudioCommon.h"
++#ifdef MODERNGEKKO_HAVE_IOS
++#include "AudioCommon/CoreAudioIOSStream.h"
++#endif
+ #include "Common/Config/Config.h"
+ #include "Common/HookableEvent.h"
+ #include "Common/StringUtil.h"
+@@ -18,11 +21,14 @@
+ #include "Core/PowerPC/StaticRecomp/StaticRecompModuleSource.h"
+ #include "Core/State.h"
+ #include "Core/System.h"
++#include "DiscIO/DirectoryBlob.h"
  #include "DolphinNoGUI/Platform.h"
  #include "InputCommon/ControllerInterface/Touch/InputOverrider.h"
  #include "UICommon/UICommon.h"
@@ -257,7 +291,15 @@ index f9b5405..2f1ad46 100644
  #include "VideoCommon/VideoEvents.h"
  #include "VideoCommon/VideoConfig.h"
  #include "automation_protocol.hpp"
-@@ -102,7 +104,9 @@ PowerPC::CPUCore SelectCPUCore() {
+@@ -41,6 +47,7 @@
+ #include <cstdlib>
+ #include <fstream>
+ #include <fmt/format.h>
++#include <limits>
+ #include <mutex>
+ #include <stop_token>
+ #include <thread>
+@@ -102,7 +109,9 @@ PowerPC::CPUCore SelectCPUCore() {
    }();
    if (static_recomp)
      return PowerPC::CPUCore::StaticRecomp;
@@ -268,7 +310,18 @@ index f9b5405..2f1ad46 100644
    return PowerPC::CPUCore::JITARM64;
  #else
    return PowerPC::CPUCore::JIT64;
-@@ -554,7 +558,7 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+@@ -515,6 +524,10 @@ struct Runtime::Impl {
+   Common::EventHook present_hook;
+   bool automation_registered = false;
+   std::jthread automation_thread;
++  std::mutex ambient_mutex;
++  Runtime::AmbientGridCallback ambient_callback = nullptr;
++  void* ambient_user_data = nullptr;
++  std::atomic<bool> ambient_dirty{false};
+ };
+ 
+ namespace detail {
+@@ -554,7 +567,7 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
          RuntimeError{RuntimeErrorCode::AlreadyActive,
                       "only one ModernGekko runtime may be active per process"}};
  
@@ -277,7 +330,7 @@ index f9b5405..2f1ad46 100644
    if (!inspected)
      return {{}, RuntimeError{RuntimeErrorCode::InvalidGame, inspected.error}};
  
-@@ -620,6 +624,10 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+@@ -620,6 +633,10 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
    else
      impl->platform = Platform::CreateWin32Platform();
  #endif
@@ -288,7 +341,7 @@ index f9b5405..2f1ad46 100644
  #ifdef MODERNGEKKO_HAVE_COCOA
    else impl->platform = Platform::CreateMacOSPlatform();
  #endif
-@@ -643,7 +651,8 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+@@ -643,7 +660,8 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
    UICommon::InitControllers(wsi);
    impl->controllers_initialized = true;
    EnsureAutomationDirectories(impl->config.automation.directory);
@@ -298,7 +351,23 @@ index f9b5405..2f1ad46 100644
      for (int port = 0; port < 4; ++port)
      {
        ciface::Touch::RegisterGameCubeInputOverrider(port);
-@@ -677,7 +686,7 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+@@ -652,9 +670,15 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+       ciface::Touch::RegisterWiiInputOverrider(port);
+       for (int id = ciface::Touch::FIRST_WII_CONTROL; id <= ciface::Touch::LAST_WII_CONTROL; ++id)
+         ciface::Touch::SetControlState(port, static_cast<ciface::Touch::ControlID>(id), 0.0);
++      // Keep IR pointers hidden by default until host sends an active menu touch coordinate.
++      ciface::Touch::SetControlState(port, ciface::Touch::WIIMOTE_IR_X,
++                                     std::numeric_limits<double>::quiet_NaN());
++      ciface::Touch::SetControlState(port, ciface::Touch::WIIMOTE_IR_Y, 0.0);
+     }
+     impl->automation_registered = true;
+   }
++  DiscIO::SetDirectoryBlobFileReadCallback(impl->config.disc_file_read_callback,
++                                           impl->config.disc_file_read_user_data);
+   impl->platform->SetTitle(impl->title);
+ 
+   Config::SetBase(Config::MAIN_CPU_CORE, SelectCPUCore());
+@@ -677,7 +701,7 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
               !std::ranges::contains(audio_backends,
                                      impl->config.audio.backend)) {
      constexpr std::array preferred_backends = {
@@ -307,7 +376,7 @@ index f9b5405..2f1ad46 100644
      const auto preferred =
          std::ranges::find_if(preferred_backends, [&](const char *backend) {
            return std::ranges::contains(audio_backends, backend);
-@@ -700,11 +709,13 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+@@ -700,11 +724,13 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
      recomp_source = StaticRecompModuleSource::Attached(
          reinterpret_cast<const StaticRecompModuleDesc *>(
              impl->config.module.descriptor));
@@ -326,7 +395,27 @@ index f9b5405..2f1ad46 100644
    jit.SetStaticRecompModuleSource(std::move(recomp_source));
  
    s_runtime_active = true;
-@@ -828,7 +839,7 @@ RuntimeRunResult Runtime::Run() {
+@@ -715,6 +741,8 @@ RuntimeCreateResult Runtime::Create(RuntimeConfig config) {
+ }
+ 
+ Runtime::~Runtime() {
++  SetAmbientGridCallback(nullptr, nullptr);
++  DiscIO::SetDirectoryBlobFileReadCallback(nullptr, nullptr);
+   RequestStop();
+   StopAutomation();
+   if (m_impl->booted) {
+@@ -792,6 +820,10 @@ RuntimeRunResult Runtime::Run() {
+   m_impl->booted = true;
+   m_impl->present_hook =
+       GetVideoEvents().after_present_event.Register([this](const PresentInfo &info) {
++        if (m_impl->ambient_dirty.exchange(false, std::memory_order_acq_rel) && g_gfx) {
++          std::lock_guard lock(m_impl->ambient_mutex);
++          g_gfx->SetAmbientGridCallback(m_impl->ambient_callback, m_impl->ambient_user_data);
++        }
+         m_impl->automation_state.frame_count.store(info.frame_count,
+                                                    std::memory_order_relaxed);
+         m_impl->automation_state.present_count.store(info.present_count,
+@@ -828,7 +860,7 @@ RuntimeRunResult Runtime::Run() {
  
  void Runtime::RequestStop() {
    if (m_impl && m_impl->platform)
@@ -335,7 +424,7 @@ index f9b5405..2f1ad46 100644
  }
  
  std::optional<RuntimeError> Runtime::Pause() {
-@@ -847,6 +858,77 @@ std::optional<RuntimeError> Runtime::Resume() {
+@@ -847,6 +879,119 @@ std::optional<RuntimeError> Runtime::Resume() {
    return {};
  }
  
@@ -402,6 +491,48 @@ index f9b5405..2f1ad46 100644
 +  if (port < 0 || port >= 4)
 +    return;
 +  ciface::Touch::ClearControlState(port, ToTouchControlID(control));
++}
++
++void Runtime::SetWiiPointerState(int port, double ir_x, double ir_y, bool visible) {
++  if (port < 0 || port >= 4)
++    return;
++  if (!visible) {
++    ciface::Touch::SetControlState(port, ciface::Touch::WIIMOTE_IR_X,
++                                   std::numeric_limits<double>::quiet_NaN());
++    ciface::Touch::SetControlState(port, ciface::Touch::WIIMOTE_IR_Y, 0.0);
++    return;
++  }
++  ciface::Touch::SetControlState(port, ciface::Touch::WIIMOTE_IR_X,
++                                 std::clamp(ir_x, -1.0, 1.0));
++  ciface::Touch::SetControlState(port, ciface::Touch::WIIMOTE_IR_Y,
++                                 std::clamp(ir_y, -1.0, 1.0));
++}
++
++void Runtime::SetAmbientGridCallback(AmbientGridCallback callback, void* user_data) {
++  if (!m_impl)
++    return;
++  {
++    std::lock_guard lock(m_impl->ambient_mutex);
++    m_impl->ambient_callback = callback;
++    m_impl->ambient_user_data = user_data;
++  }
++  if (g_gfx) {
++    g_gfx->SetAmbientGridCallback(callback, user_data);
++    m_impl->ambient_dirty.store(false, std::memory_order_release);
++  } else {
++    m_impl->ambient_dirty.store(callback != nullptr, std::memory_order_release);
++  }
++}
++
++void Runtime::SetVoiceInputConfig(bool enabled, VoiceInputCallback callback, void* user_data) {
++#ifdef MODERNGEKKO_HAVE_IOS
++  CoreAudioIOSStream::SetVoiceProcessingConfig(enabled, callback, user_data);
++  CoreAudioIOSStream::ReconfigureActiveStream();
++#else
++  (void)enabled;
++  (void)callback;
++  (void)user_data;
++#endif
 +}
 +
 +double Runtime::GetCurrentFPS() const {

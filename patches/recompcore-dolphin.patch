@@ -256,10 +256,10 @@ index 2564448..4f14904 100644
    if(OPENSLES_FOUND)
 diff --git a/Source/Core/AudioCommon/CoreAudioIOSStream.cpp b/Source/Core/AudioCommon/CoreAudioIOSStream.cpp
 new file mode 100644
-index 0000000..83f6eac
+index 0000000..a82fdde
 --- /dev/null
 +++ b/Source/Core/AudioCommon/CoreAudioIOSStream.cpp
-@@ -0,0 +1,168 @@
+@@ -0,0 +1,370 @@
 +// Copyright 2026 MetalRiq contributors
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
@@ -267,10 +267,69 @@ index 0000000..83f6eac
 +
 +#ifdef HAVE_COREAUDIO_IOS
 +
++#include <TargetConditionals.h>
 +#include <algorithm>
 +#include <cstring>
++#include <mutex>
 +
 +#include "Common/Logging/Log.h"
++
++namespace
++{
++std::mutex s_stream_mutex;
++CoreAudioIOSStream* s_active_stream = nullptr;
++std::atomic<bool> s_voice_enabled{false};
++std::atomic<CoreAudioIOSVoiceCallback> s_voice_callback{nullptr};
++std::atomic<void*> s_voice_user_data{nullptr};
++constexpr UInt32 kVoiceScratchFrames = 4096;
++}  // namespace
++
++void CoreAudioIOSStream::SetVoiceProcessingConfig(bool enabled, CoreAudioIOSVoiceCallback callback,
++                                                  void* user_data)
++{
++  s_voice_callback.store(callback, std::memory_order_release);
++  s_voice_user_data.store(user_data, std::memory_order_release);
++  s_voice_enabled.store(enabled, std::memory_order_release);
++}
++
++void CoreAudioIOSStream::ReconfigureActiveStream()
++{
++  std::lock_guard lock(s_stream_mutex);
++  if (!s_active_stream)
++    return;
++
++  const bool want_voice = s_voice_enabled.load(std::memory_order_acquire);
++  if (s_active_stream->m_audio_unit && s_active_stream->m_using_voice_processing == want_voice)
++    return;
++
++  const bool was_running = s_active_stream->m_running;
++  s_active_stream->TeardownAudioUnit();
++  if (!s_active_stream->SetupAudioUnit(want_voice))
++  {
++    if (want_voice)
++      s_active_stream->SetupAudioUnit(false);
++  }
++  if (was_running && s_active_stream->m_audio_unit)
++  {
++    const OSStatus status = AudioOutputUnitStart(s_active_stream->m_audio_unit);
++    if (status == noErr)
++    {
++      s_active_stream->m_running = true;
++    }
++    else if (s_active_stream->m_using_voice_processing)
++    {
++      WARN_LOG_FMT(AUDIO,
++                   "CoreAudioIOS: VoiceProcessingIO start failed ({}), falling back to RemoteIO",
++                   status);
++      s_active_stream->TeardownAudioUnit();
++      if (s_active_stream->SetupAudioUnit(false) &&
++          AudioOutputUnitStart(s_active_stream->m_audio_unit) == noErr)
++      {
++        s_active_stream->m_running = true;
++      }
++    }
++  }
++}
 +
 +OSStatus CoreAudioIOSStream::RenderCallback(void* inRefCon,
 +                                            AudioUnitRenderActionFlags* /*ioActionFlags*/,
@@ -305,11 +364,59 @@ index 0000000..83f6eac
 +  return noErr;
 +}
 +
-+bool CoreAudioIOSStream::Init()
++OSStatus CoreAudioIOSStream::InputCallback(void* inRefCon,
++                                           AudioUnitRenderActionFlags* ioActionFlags,
++                                           const AudioTimeStamp* inTimeStamp, UInt32 /*inBusNumber*/,
++                                           UInt32 inNumberFrames, AudioBufferList* /*ioData*/)
 +{
++  auto* const self = static_cast<CoreAudioIOSStream*>(inRefCon);
++  if (!self || !self->m_audio_unit || inNumberFrames == 0 ||
++      inNumberFrames > self->m_voice_pcm_scratch.size())
++    return noErr;
++
++  AudioBufferList abl{};
++  abl.mNumberBuffers = 1;
++  abl.mBuffers[0].mNumberChannels = 1;
++  abl.mBuffers[0].mDataByteSize = inNumberFrames * sizeof(std::int16_t);
++  abl.mBuffers[0].mData = self->m_voice_pcm_scratch.data();
++
++  const OSStatus status =
++      AudioUnitRender(self->m_audio_unit, ioActionFlags, inTimeStamp, 1, inNumberFrames, &abl);
++  if (status != noErr)
++    return noErr;
++
++  const CoreAudioIOSVoiceCallback cb = s_voice_callback.load(std::memory_order_acquire);
++  if (!cb || !s_voice_enabled.load(std::memory_order_acquire))
++    return noErr;
++
++  constexpr float kScale = 1.0f / 32768.0f;
++  const std::int16_t* pcm = self->m_voice_pcm_scratch.data();
++  float* flt = self->m_voice_float_scratch.data();
++  for (UInt32 i = 0; i < inNumberFrames; ++i)
++    flt[i] = static_cast<float>(pcm[i]) * kScale;
++
++  cb(flt, static_cast<std::uint32_t>(inNumberFrames), self->m_sample_rate,
++     s_voice_user_data.load(std::memory_order_acquire));
++  return noErr;
++}
++
++bool CoreAudioIOSStream::SetupAudioUnit(bool allow_voice_processing)
++{
++#if TARGET_OS_IOS && !TARGET_OS_TV
++  const bool try_vpio = allow_voice_processing;
++#else
++  (void)allow_voice_processing;
++  const bool try_vpio = false;
++#endif
++
 +  AudioComponentDescription desc{};
 +  desc.componentType = kAudioUnitType_Output;
++#if TARGET_OS_IOS && !TARGET_OS_TV
++  desc.componentSubType =
++      try_vpio ? kAudioUnitSubType_VoiceProcessingIO : kAudioUnitSubType_RemoteIO;
++#else
 +  desc.componentSubType = kAudioUnitSubType_RemoteIO;
++#endif
 +  desc.componentManufacturer = kAudioUnitManufacturer_Apple;
 +  desc.componentFlags = 0;
 +  desc.componentFlagsMask = 0;
@@ -317,7 +424,8 @@ index 0000000..83f6eac
 +  AudioComponent component = AudioComponentFindNext(nullptr, &desc);
 +  if (!component)
 +  {
-+    ERROR_LOG_FMT(AUDIO, "CoreAudioIOS: failed to find RemoteIO AudioComponent");
++    ERROR_LOG_FMT(AUDIO, "CoreAudioIOS: failed to find {} AudioComponent",
++                  try_vpio ? "VoiceProcessingIO" : "RemoteIO");
 +    return false;
 +  }
 +
@@ -335,61 +443,149 @@ index 0000000..83f6eac
 +  if (status != noErr)
 +  {
 +    ERROR_LOG_FMT(AUDIO, "CoreAudioIOS: EnableIO(Output) failed ({})", status);
-+    AudioComponentInstanceDispose(m_audio_unit);
-+    m_audio_unit = nullptr;
++    TeardownAudioUnit();
 +    return false;
 +  }
 +
-+  AudioStreamBasicDescription format{};
-+  format.mSampleRate = static_cast<Float64>(m_mixer->GetSampleRate());
-+  format.mFormatID = kAudioFormatLinearPCM;
-+  format.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked;
-+  format.mFramesPerPacket = 1;
-+  format.mChannelsPerFrame = 2;
-+  format.mBitsPerChannel = 16;
-+  format.mBytesPerFrame = 4;
-+  format.mBytesPerPacket = 4;
++  m_sample_rate = static_cast<int>(m_mixer->GetSampleRate());
++
++  AudioStreamBasicDescription out_format{};
++  out_format.mSampleRate = static_cast<Float64>(m_sample_rate);
++  out_format.mFormatID = kAudioFormatLinearPCM;
++  out_format.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked;
++  out_format.mFramesPerPacket = 1;
++  out_format.mChannelsPerFrame = 2;
++  out_format.mBitsPerChannel = 16;
++  out_format.mBytesPerFrame = 4;
++  out_format.mBytesPerPacket = 4;
 +
 +  status = AudioUnitSetProperty(m_audio_unit, kAudioUnitProperty_StreamFormat,
-+                                kAudioUnitScope_Input, 0, &format, sizeof(format));
++                                kAudioUnitScope_Input, 0, &out_format, sizeof(out_format));
 +  if (status != noErr)
 +  {
-+    ERROR_LOG_FMT(AUDIO, "CoreAudioIOS: SetProperty(StreamFormat) failed ({})", status);
-+    AudioComponentInstanceDispose(m_audio_unit);
-+    m_audio_unit = nullptr;
++    ERROR_LOG_FMT(AUDIO, "CoreAudioIOS: SetProperty(StreamFormat, Out) failed ({})", status);
++    TeardownAudioUnit();
 +    return false;
 +  }
 +
-+  AURenderCallbackStruct callback{};
-+  callback.inputProc = &CoreAudioIOSStream::RenderCallback;
-+  callback.inputProcRefCon = this;
++  AURenderCallbackStruct render_cb{};
++  render_cb.inputProc = &CoreAudioIOSStream::RenderCallback;
++  render_cb.inputProcRefCon = this;
 +
 +  status = AudioUnitSetProperty(m_audio_unit, kAudioUnitProperty_SetRenderCallback,
-+                                kAudioUnitScope_Input, 0, &callback, sizeof(callback));
++                                kAudioUnitScope_Input, 0, &render_cb, sizeof(render_cb));
 +  if (status != noErr)
 +  {
 +    ERROR_LOG_FMT(AUDIO, "CoreAudioIOS: SetRenderCallback failed ({})", status);
-+    AudioComponentInstanceDispose(m_audio_unit);
-+    m_audio_unit = nullptr;
++    TeardownAudioUnit();
 +    return false;
 +  }
++
++#if TARGET_OS_IOS && !TARGET_OS_TV
++  if (try_vpio)
++  {
++    UInt32 enable_input = 1;
++    status = AudioUnitSetProperty(m_audio_unit, kAudioOutputUnitProperty_EnableIO,
++                                  kAudioUnitScope_Input, 1, &enable_input, sizeof(enable_input));
++    if (status != noErr)
++    {
++      WARN_LOG_FMT(AUDIO, "CoreAudioIOS: EnableIO(Input) failed ({})", status);
++      TeardownAudioUnit();
++      return false;
++    }
++
++    // Disable automatic gain control so quiet ambient noise is not boosted into false onsets.
++    UInt32 agc = 0;
++    AudioUnitSetProperty(m_audio_unit, kAUVoiceIOProperty_VoiceProcessingEnableAGC,
++                         kAudioUnitScope_Global, 0, &agc, sizeof(agc));
++
++    AudioStreamBasicDescription in_format{};
++    in_format.mSampleRate = static_cast<Float64>(m_sample_rate);
++    in_format.mFormatID = kAudioFormatLinearPCM;
++    in_format.mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked;
++    in_format.mFramesPerPacket = 1;
++    in_format.mChannelsPerFrame = 1;
++    in_format.mBitsPerChannel = 16;
++    in_format.mBytesPerFrame = 2;
++    in_format.mBytesPerPacket = 2;
++
++    status = AudioUnitSetProperty(m_audio_unit, kAudioUnitProperty_StreamFormat,
++                                  kAudioUnitScope_Output, 1, &in_format, sizeof(in_format));
++    if (status != noErr)
++    {
++      WARN_LOG_FMT(AUDIO, "CoreAudioIOS: SetProperty(StreamFormat, In) failed ({})", status);
++      TeardownAudioUnit();
++      return false;
++    }
++
++    if (m_voice_pcm_scratch.size() < kVoiceScratchFrames)
++      m_voice_pcm_scratch.resize(kVoiceScratchFrames);
++    if (m_voice_float_scratch.size() < kVoiceScratchFrames)
++      m_voice_float_scratch.resize(kVoiceScratchFrames);
++
++    AURenderCallbackStruct input_cb{};
++    input_cb.inputProc = &CoreAudioIOSStream::InputCallback;
++    input_cb.inputProcRefCon = this;
++
++    status = AudioUnitSetProperty(m_audio_unit, kAudioOutputUnitProperty_SetInputCallback,
++                                  kAudioUnitScope_Global, 0, &input_cb, sizeof(input_cb));
++    if (status != noErr)
++    {
++      WARN_LOG_FMT(AUDIO, "CoreAudioIOS: SetInputCallback failed ({})", status);
++      TeardownAudioUnit();
++      return false;
++    }
++  }
++#endif
 +
 +  status = AudioUnitInitialize(m_audio_unit);
 +  if (status != noErr)
 +  {
-+    ERROR_LOG_FMT(AUDIO, "CoreAudioIOS: AudioUnitInitialize failed ({})", status);
-+    AudioComponentInstanceDispose(m_audio_unit);
-+    m_audio_unit = nullptr;
++    ERROR_LOG_FMT(AUDIO, "CoreAudioIOS: AudioUnitInitialize ({}) failed ({})",
++                  try_vpio ? "VoiceProcessingIO" : "RemoteIO", status);
++    TeardownAudioUnit();
 +    return false;
 +  }
 +
-+  INFO_LOG_FMT(AUDIO, "CoreAudioIOS: initialized RemoteIO AudioUnit at {} Hz stereo S16",
-+               m_mixer->GetSampleRate());
++  m_using_voice_processing = try_vpio;
++  INFO_LOG_FMT(AUDIO, "CoreAudioIOS: initialized {} AudioUnit at {} Hz stereo S16",
++               try_vpio ? "VoiceProcessingIO (AEC)" : "RemoteIO", m_sample_rate);
 +  return true;
++}
++
++void CoreAudioIOSStream::TeardownAudioUnit()
++{
++  if (!m_audio_unit)
++    return;
++  if (m_running)
++  {
++    AudioOutputUnitStop(m_audio_unit);
++    m_running = false;
++  }
++  AudioUnitUninitialize(m_audio_unit);
++  AudioComponentInstanceDispose(m_audio_unit);
++  m_audio_unit = nullptr;
++  m_using_voice_processing = false;
++}
++
++bool CoreAudioIOSStream::Init()
++{
++  std::lock_guard lock(s_stream_mutex);
++  const bool want_voice = s_voice_enabled.load(std::memory_order_acquire);
++  bool ok = SetupAudioUnit(want_voice);
++  if (!ok && want_voice)
++  {
++    WARN_LOG_FMT(AUDIO, "CoreAudioIOS: VoiceProcessingIO init failed, falling back to RemoteIO");
++    ok = SetupAudioUnit(false);
++  }
++  if (ok)
++    s_active_stream = this;
++  return ok;
 +}
 +
 +bool CoreAudioIOSStream::SetRunning(bool running)
 +{
++  std::lock_guard lock(s_stream_mutex);
 +  if (!m_audio_unit)
 +    return false;
 +  if (m_running == running)
@@ -399,6 +595,18 @@ index 0000000..83f6eac
 +      running ? AudioOutputUnitStart(m_audio_unit) : AudioOutputUnitStop(m_audio_unit);
 +  if (status != noErr)
 +  {
++    if (running && m_using_voice_processing)
++    {
++      WARN_LOG_FMT(AUDIO,
++                   "CoreAudioIOS: VoiceProcessingIO start failed ({}), falling back to RemoteIO",
++                   status);
++      TeardownAudioUnit();
++      if (SetupAudioUnit(false) && AudioOutputUnitStart(m_audio_unit) == noErr)
++      {
++        m_running = true;
++        return true;
++      }
++    }
 +    ERROR_LOG_FMT(AUDIO, "CoreAudioIOS: {} failed ({})",
 +                  running ? "AudioOutputUnitStart" : "AudioOutputUnitStop", status);
 +    return false;
@@ -415,31 +623,27 @@ index 0000000..83f6eac
 +
 +CoreAudioIOSStream::~CoreAudioIOSStream()
 +{
-+  if (!m_audio_unit)
-+    return;
-+  if (m_running)
-+  {
-+    AudioOutputUnitStop(m_audio_unit);
-+    m_running = false;
-+  }
-+  AudioUnitUninitialize(m_audio_unit);
-+  AudioComponentInstanceDispose(m_audio_unit);
-+  m_audio_unit = nullptr;
++  std::lock_guard lock(s_stream_mutex);
++  if (s_active_stream == this)
++    s_active_stream = nullptr;
++  TeardownAudioUnit();
 +}
 +
 +#endif
 diff --git a/Source/Core/AudioCommon/CoreAudioIOSStream.h b/Source/Core/AudioCommon/CoreAudioIOSStream.h
 new file mode 100644
-index 0000000..81bb37f
+index 0000000..17efbef
 --- /dev/null
 +++ b/Source/Core/AudioCommon/CoreAudioIOSStream.h
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,56 @@
 +// Copyright 2026 MetalRiq contributors
 +// SPDX-License-Identifier: GPL-2.0-or-later
 +
 +#pragma once
 +
 +#include <atomic>
++#include <cstdint>
++#include <vector>
 +
 +#include "AudioCommon/SoundStream.h"
 +
@@ -447,10 +651,17 @@ index 0000000..81bb37f
 +#include <AudioToolbox/AudioToolbox.h>
 +#endif
 +
++using CoreAudioIOSVoiceCallback = void (*)(const float* mono_samples, std::uint32_t frames,
++                                           int sample_rate, void* user_data);
++
 +class CoreAudioIOSStream final : public SoundStream
 +{
-+#ifdef HAVE_COREAUDIO_IOS
 +public:
++  static void SetVoiceProcessingConfig(bool enabled, CoreAudioIOSVoiceCallback callback,
++                                       void* user_data);
++  static void ReconfigureActiveStream();
++
++#ifdef HAVE_COREAUDIO_IOS
 +  CoreAudioIOSStream() = default;
 +  CoreAudioIOSStream(const CoreAudioIOSStream&) = delete;
 +  CoreAudioIOSStream& operator=(const CoreAudioIOSStream&) = delete;
@@ -462,13 +673,23 @@ index 0000000..81bb37f
 +  static bool IsValid() { return true; }
 +
 +private:
++  bool SetupAudioUnit(bool allow_voice_processing);
++  void TeardownAudioUnit();
++
 +  static OSStatus RenderCallback(void* inRefCon, AudioUnitRenderActionFlags* ioActionFlags,
 +                                 const AudioTimeStamp* inTimeStamp, UInt32 inBusNumber,
 +                                 UInt32 inNumberFrames, AudioBufferList* ioData);
++  static OSStatus InputCallback(void* inRefCon, AudioUnitRenderActionFlags* ioActionFlags,
++                                const AudioTimeStamp* inTimeStamp, UInt32 inBusNumber,
++                                UInt32 inNumberFrames, AudioBufferList* ioData);
 +
 +  AudioComponentInstance m_audio_unit = nullptr;
 +  std::atomic<float> m_volume{1.0f};
 +  bool m_running = false;
++  bool m_using_voice_processing = false;
++  int m_sample_rate = 48000;
++  std::vector<std::int16_t> m_voice_pcm_scratch;
++  std::vector<float> m_voice_float_scratch;
 +#endif
 +};
 diff --git a/Source/Core/CMakeLists.txt b/Source/Core/CMakeLists.txt
@@ -1133,6 +1354,40 @@ index e58579e..67cea25 100644
  
        const bool is_init = init_video();
        init_from_thread.set_value(is_init);
+diff --git a/Source/Core/Core/HW/WiimoteEmu/Dynamics.cpp b/Source/Core/Core/HW/WiimoteEmu/Dynamics.cpp
+index ebf24f7..0739ee5 100644
+--- a/Source/Core/Core/HW/WiimoteEmu/Dynamics.cpp
++++ b/Source/Core/Core/HW/WiimoteEmu/Dynamics.cpp
+@@ -224,7 +224,8 @@ WiimoteCommon::AccelData ConvertAccelData(const Common::Vec3& accel, u16 zero_g,
+ void EmulatePoint(MotionState* state, ControllerEmu::Cursor* ir_group,
+                   const ControllerEmu::InputOverrideFunction& override_func, float time_elapsed)
+ {
+-  const auto cursor = ir_group->GetState(true, override_func);
++  bool direct_touch_override = false;
++  const auto cursor = ir_group->GetState(true, override_func, &direct_touch_override);
+ 
+   if (!cursor.IsVisible())
+   {
+@@ -246,6 +247,8 @@ void EmulatePoint(MotionState* state, ControllerEmu::Cursor* ir_group,
+   const float yaw_scale = ir_group->GetTotalYaw() / 2;
+   const float pitch_scale = ir_group->GetTotalPitch() / 2;
+ 
++  const bool was_hidden = state->position.y < 0;
++
+   // Just jump to the target position.
+   state->position = {0, NEUTRAL_DISTANCE, -height};
+   state->velocity = {};
+@@ -253,8 +256,8 @@ void EmulatePoint(MotionState* state, ControllerEmu::Cursor* ir_group,
+ 
+   const auto target_angle = Common::Vec3(pitch_scale * -cursor.y, 0, yaw_scale * -cursor.x);
+ 
+-  // If cursor was hidden, jump to the target angle immediately.
+-  if (state->position.y < 0)
++  // If cursor was hidden or driven by a direct touch override, jump to target angle immediately.
++  if (was_hidden || direct_touch_override)
+   {
+     state->angle = target_angle;
+     state->angular_velocity = {};
 diff --git a/Source/Core/Core/HW/WiimoteEmu/WiimoteEmu.cpp b/Source/Core/Core/HW/WiimoteEmu/WiimoteEmu.cpp
 index 3350787..e132266 100644
 --- a/Source/Core/Core/HW/WiimoteEmu/WiimoteEmu.cpp
@@ -1566,6 +1821,73 @@ index 2bed07c..7365841 100644
    if (!m_set_mem_journal)
    {
      std::fprintf(stderr, "[lockstep] module lacks ppc_set_mem_write_journal export; "
+diff --git a/Source/Core/DiscIO/DirectoryBlob.cpp b/Source/Core/DiscIO/DirectoryBlob.cpp
+index b2fadeb..987f6e9 100644
+--- a/Source/Core/DiscIO/DirectoryBlob.cpp
++++ b/Source/Core/DiscIO/DirectoryBlob.cpp
+@@ -7,6 +7,7 @@
+ #include <cstring>
+ #include <map>
+ #include <memory>
++#include <mutex>
+ #include <set>
+ #include <string>
+ #include <utility>
+@@ -30,6 +31,20 @@
+ 
+ namespace DiscIO
+ {
++namespace
++{
++std::mutex s_file_read_cb_mutex;
++DirectoryBlobFileReadCallback s_file_read_cb = nullptr;
++void* s_file_read_cb_user = nullptr;
++}  // namespace
++
++void SetDirectoryBlobFileReadCallback(DirectoryBlobFileReadCallback callback, void* user_data)
++{
++  std::lock_guard lock(s_file_read_cb_mutex);
++  s_file_read_cb = callback;
++  s_file_read_cb_user = user_data;
++}
++
+ // Reads as many bytes as the vector fits (or less, if the file is smaller).
+ // Returns the number of bytes read.
+ static size_t ReadFileToVector(const std::string& path, std::vector<u8>* vector);
+@@ -93,6 +108,18 @@ bool DiscContent::Read(u64* offset, u64* length, u8** buffer, DirectoryBlobReade
+     if (std::holds_alternative<ContentFile>(m_content_source))
+     {
+       const auto& content = std::get<ContentFile>(m_content_source);
++      if (offset_in_content == 0)
++      {
++        DirectoryBlobFileReadCallback cb = nullptr;
++        void* user = nullptr;
++        {
++          std::lock_guard lock(s_file_read_cb_mutex);
++          cb = s_file_read_cb;
++          user = s_file_read_cb_user;
++        }
++        if (cb)
++          cb(content.m_filename.c_str(), user);
++      }
+       File::DirectIOFile file(content.m_filename, File::AccessMode::Read);
+       if (!file.OffsetRead(content.m_offset + offset_in_content, *buffer, bytes_to_read))
+       {
+diff --git a/Source/Core/DiscIO/DirectoryBlob.h b/Source/Core/DiscIO/DirectoryBlob.h
+index a8add13..cebfa86 100644
+--- a/Source/Core/DiscIO/DirectoryBlob.h
++++ b/Source/Core/DiscIO/DirectoryBlob.h
+@@ -34,6 +34,10 @@ class VolumeDisc;
+ // Returns true if the path is inside a DirectoryBlob and doesn't represent the DirectoryBlob itself
+ bool ShouldHideFromGameList(const std::string& volume_path);
+ 
++// Optional host callback invoked when a ContentFile starts being read (offset 0).
++using DirectoryBlobFileReadCallback = void (*)(const char* host_path, void* user_data);
++void SetDirectoryBlobFileReadCallback(DirectoryBlobFileReadCallback callback, void* user_data);
++
+ // Content chunk that is loaded from a file in the host file system.
+ struct ContentFile
+ {
 diff --git a/Source/Core/DolphinNoGUI/Platform.h b/Source/Core/DolphinNoGUI/Platform.h
 index 5b0729a..7c2a764 100644
 --- a/Source/Core/DolphinNoGUI/Platform.h
@@ -1661,6 +1983,61 @@ index ddf8c30..722433d 100644
    target_link_libraries(inputcommon PUBLIC LibUSB::LibUSB)
  endif()
  
+diff --git a/Source/Core/InputCommon/ControllerEmu/ControlGroup/Cursor.cpp b/Source/Core/InputCommon/ControllerEmu/ControlGroup/Cursor.cpp
+index 169846c..6fef516 100644
+--- a/Source/Core/InputCommon/ControllerEmu/ControlGroup/Cursor.cpp
++++ b/Source/Core/InputCommon/ControllerEmu/ControlGroup/Cursor.cpp
+@@ -87,16 +87,28 @@ Cursor::StateData Cursor::GetState(const bool adjusted)
+ }
+ 
+ Cursor::StateData Cursor::GetState(const bool adjusted,
+-                                   const ControllerEmu::InputOverrideFunction& override_func)
++                                   const ControllerEmu::InputOverrideFunction& override_func,
++                                   bool* is_overridden)
+ {
+   StateData state = GetState(adjusted);
+-  if (!override_func)
+-    return state;
+-
+-  if (const std::optional<ControlState> x_override = override_func(name, X_INPUT_OVERRIDE, state.x))
+-    state.x = *x_override;
+-  if (const std::optional<ControlState> y_override = override_func(name, Y_INPUT_OVERRIDE, state.y))
+-    state.y = *y_override;
++  bool overridden = false;
++  if (override_func)
++  {
++    if (const std::optional<ControlState> x_override =
++            override_func(name, X_INPUT_OVERRIDE, state.x))
++    {
++      state.x = *x_override;
++      overridden = true;
++    }
++    if (const std::optional<ControlState> y_override =
++            override_func(name, Y_INPUT_OVERRIDE, state.y))
++    {
++      state.y = *y_override;
++      overridden = true;
++    }
++  }
++  if (is_overridden)
++    *is_overridden = overridden;
+ 
+   return state;
+ }
+diff --git a/Source/Core/InputCommon/ControllerEmu/ControlGroup/Cursor.h b/Source/Core/InputCommon/ControllerEmu/ControlGroup/Cursor.h
+index 85a9cf1..3e6cee9 100644
+--- a/Source/Core/InputCommon/ControllerEmu/ControlGroup/Cursor.h
++++ b/Source/Core/InputCommon/ControllerEmu/ControlGroup/Cursor.h
+@@ -29,7 +29,8 @@ public:
+ 
+   // Modifies the state
+   StateData GetState(bool adjusted);
+-  StateData GetState(bool adjusted, const ControllerEmu::InputOverrideFunction& override_func);
++  StateData GetState(bool adjusted, const ControllerEmu::InputOverrideFunction& override_func,
++                     bool* is_overridden = nullptr);
+ 
+   // Yaw movement in radians.
+   ControlState GetTotalYaw() const;
 diff --git a/Source/Core/InputCommon/ControllerInterface/ControllerInterface.h b/Source/Core/InputCommon/ControllerInterface/ControllerInterface.h
 index 8f7f4ba..2f4e76f 100644
 --- a/Source/Core/InputCommon/ControllerInterface/ControllerInterface.h
@@ -2029,8 +2406,47 @@ index e56dd03..b35c7b6 100644
  
  if(WIN32)
    if(MSVC)
+diff --git a/Source/Core/VideoBackends/Metal/MTLGfx.h b/Source/Core/VideoBackends/Metal/MTLGfx.h
+index fc9fca0..8ffa143 100644
+--- a/Source/Core/VideoBackends/Metal/MTLGfx.h
++++ b/Source/Core/VideoBackends/Metal/MTLGfx.h
+@@ -71,10 +71,17 @@ public:
+                              u32 groupsize_z, u32 groups_x, u32 groups_y, u32 groups_z) override;
+   bool BindBackbuffer(const ClearColor& clear_color = {}) override;
+   void PresentBackbuffer() override;
++  void SetAmbientGridCallback(AmbientGridCallback callback, void* user_data) override;
++  void CaptureAmbientGrid(const AbstractTexture* source_texture,
++                          const MathUtil::Rectangle<int>& source_rc) override;
+ 
+   SurfaceInfo GetSurfaceInfo() const override;
+ 
+ private:
++  static constexpr u32 kAmbientGridWidth = 16;
++  static constexpr u32 kAmbientGridHeight = 9;
++  static constexpr u32 kAmbientRingSize = 4;
++
+   MRCOwned<CAMetalLayer*> m_layer;
+   MRCOwned<id<CAMetalDrawable>> m_drawable;
+   std::unique_ptr<Texture> m_bb_texture;
+@@ -83,6 +90,16 @@ private:
+   u32 m_staging_texture_counter = 0;
+   std::array<u32, 4> m_shader_counter = {};
+ 
++  MRCOwned<id<MTLComputePipelineState>> m_ambient_pso_array;
++  MRCOwned<id<MTLComputePipelineState>> m_ambient_pso_2d;
++  std::array<MRCOwned<id<MTLBuffer>>, kAmbientRingSize> m_ambient_buffers;
++  u32 m_ambient_ring_index = 0;
++  bool m_ambient_init_attempted = false;
++  MRCOwned<id<MTLTexture>> m_pending_ambient_tex;
++  MathUtil::Rectangle<int> m_pending_ambient_rc{};
++
++  bool EnsureAmbientPipelines();
++  void EncodePendingAmbientSample(id<MTLCommandBuffer> cmd_buf);
+   void CheckForSurfaceChange();
+   void CheckForSurfaceResize();
+   void SetupSurface();
 diff --git a/Source/Core/VideoBackends/Metal/MTLGfx.mm b/Source/Core/VideoBackends/Metal/MTLGfx.mm
-index 4b744fe..76ed268 100644
+index 4b744fe..e6f1986 100644
 --- a/Source/Core/VideoBackends/Metal/MTLGfx.mm
 +++ b/Source/Core/VideoBackends/Metal/MTLGfx.mm
 @@ -3,6 +3,8 @@
@@ -2042,7 +2458,30 @@ index 4b744fe..76ed268 100644
  #include "VideoBackends/Metal/MTLBoundingBox.h"
  #include "VideoBackends/Metal/MTLObjectCache.h"
  #include "VideoBackends/Metal/MTLPipeline.h"
-@@ -21,7 +23,9 @@
+@@ -16,18 +18,224 @@
+ #include "VideoCommon/Present.h"
+ #include "VideoCommon/VideoBackendBase.h"
+ 
++#include <atomic>
+ #include <fstream>
++#include <mutex>
++
++namespace
++{
++struct AmbientSampleUniforms
++{
++  float u0;
++  float v0;
++  float du;
++  float dv;
++};
++
++std::mutex s_ambient_cb_mutex;
++std::atomic<bool> s_ambient_cb_active{false};
++AbstractGfx::AmbientGridCallback s_ambient_cb = nullptr;
++void* s_ambient_cb_user = nullptr;
++}  // namespace
+ 
  Metal::Gfx::Gfx(MRCOwned<CAMetalLayer*> layer) : m_layer(std::move(layer))
  {
    UpdateActiveConfig();
@@ -2052,7 +2491,200 @@ index 4b744fe..76ed268 100644
  
    SetupSurface();
    g_state_tracker->FlushEncoders();
-@@ -94,7 +98,7 @@ static MTLTextureType FromAbstract(AbstractTextureType type, bool multisample)
+ }
+ 
+-Metal::Gfx::~Gfx() = default;
++Metal::Gfx::~Gfx()
++{
++  m_pending_ambient_tex = nullptr;
++}
++
++void Metal::Gfx::SetAmbientGridCallback(AmbientGridCallback callback, void* user_data)
++{
++  std::lock_guard lock(s_ambient_cb_mutex);
++  s_ambient_cb = callback;
++  s_ambient_cb_user = user_data;
++  s_ambient_cb_active.store(callback != nullptr, std::memory_order_release);
++}
++
++void Metal::Gfx::CaptureAmbientGrid(const AbstractTexture* source_texture,
++                                    const MathUtil::Rectangle<int>& source_rc)
++{
++  if (!source_texture || !s_ambient_cb_active.load(std::memory_order_acquire))
++  {
++    m_pending_ambient_tex = nullptr;
++    return;
++  }
++  const auto* mtl_tex_obj = static_cast<const Texture*>(source_texture);
++  id<MTLTexture> raw_tex = mtl_tex_obj->GetMTLTexture();
++  if (!raw_tex || source_rc.GetWidth() <= 0 || source_rc.GetHeight() <= 0)
++  {
++    m_pending_ambient_tex = nullptr;
++    return;
++  }
++  m_pending_ambient_tex = MRCRetain(raw_tex);
++  m_pending_ambient_rc = source_rc;
++}
++
++bool Metal::Gfx::EnsureAmbientPipelines()
++{
++  if (m_ambient_init_attempted)
++    return m_ambient_pso_array != nullptr || m_ambient_pso_2d != nullptr;
++  m_ambient_init_attempted = true;
++
++  if (!g_device)
++    return false;
++
++  static NSString* const kAmbientMSL = @R"MSL(
++#include <metal_stdlib>
++using namespace metal;
++
++struct AmbientUniforms {
++  float u0;
++  float v0;
++  float du;
++  float dv;
++};
++
++constexpr sampler kLinearClamp(address::clamp_to_edge, filter::linear);
++
++kernel void rhf_ambient_16x9_array(
++    texture2d_array<float, access::sample> src [[texture(0)]],
++    device uchar4* dst [[buffer(0)]],
++    constant AmbientUniforms& u [[buffer(1)]],
++    uint2 gid [[thread_position_in_grid]]) {
++  if (gid.x >= 16u || gid.y >= 9u) return;
++  float3 acc = float3(0.0f);
++  for (uint sy = 0u; sy < 2u; ++sy) {
++    for (uint sx = 0u; sx < 2u; ++sx) {
++      float fx = (float(gid.x) + (float(sx) + 0.5f) * 0.5f) / 16.0f;
++      float fy = (float(gid.y) + (float(sy) + 0.5f) * 0.5f) / 9.0f;
++      float2 uv = float2(u.u0 + fx * u.du, u.v0 + fy * u.dv);
++      acc += src.sample(kLinearClamp, uv, 0u).rgb;
++    }
++  }
++  float3 rgb = clamp(acc * 0.25f, 0.0f, 1.0f) * 255.0f + 0.5f;
++  dst[gid.y * 16u + gid.x] = uchar4(uchar(rgb.r), uchar(rgb.g), uchar(rgb.b), 255u);
++}
++
++kernel void rhf_ambient_16x9_2d(
++    texture2d<float, access::sample> src [[texture(0)]],
++    device uchar4* dst [[buffer(0)]],
++    constant AmbientUniforms& u [[buffer(1)]],
++    uint2 gid [[thread_position_in_grid]]) {
++  if (gid.x >= 16u || gid.y >= 9u) return;
++  float3 acc = float3(0.0f);
++  for (uint sy = 0u; sy < 2u; ++sy) {
++    for (uint sx = 0u; sx < 2u; ++sx) {
++      float fx = (float(gid.x) + (float(sx) + 0.5f) * 0.5f) / 16.0f;
++      float fy = (float(gid.y) + (float(sy) + 0.5f) * 0.5f) / 9.0f;
++      float2 uv = float2(u.u0 + fx * u.du, u.v0 + fy * u.dv);
++      acc += src.sample(kLinearClamp, uv).rgb;
++    }
++  }
++  float3 rgb = clamp(acc * 0.25f, 0.0f, 1.0f) * 255.0f + 0.5f;
++  dst[gid.y * 16u + gid.x] = uchar4(uchar(rgb.r), uchar(rgb.g), uchar(rgb.b), 255u);
++}
++)MSL";
++
++  NSError* err = nil;
++  auto lib = MRCTransfer([g_device newLibraryWithSource:kAmbientMSL options:nil error:&err]);
++  if (!lib)
++    return false;
++
++  auto fn_arr = MRCTransfer([lib newFunctionWithName:@"rhf_ambient_16x9_array"]);
++  if (fn_arr)
++  {
++    err = nil;
++    m_ambient_pso_array =
++        MRCTransfer([g_device newComputePipelineStateWithFunction:fn_arr error:&err]);
++  }
++  auto fn_2d = MRCTransfer([lib newFunctionWithName:@"rhf_ambient_16x9_2d"]);
++  if (fn_2d)
++  {
++    err = nil;
++    m_ambient_pso_2d =
++        MRCTransfer([g_device newComputePipelineStateWithFunction:fn_2d error:&err]);
++  }
++
++  constexpr size_t kBufBytes = kAmbientGridWidth * kAmbientGridHeight * 4;
++  for (u32 i = 0; i < kAmbientRingSize; ++i)
++  {
++    m_ambient_buffers[i] =
++        MRCTransfer([g_device newBufferWithLength:kBufBytes
++                                          options:MTLResourceStorageModeShared]);
++  }
++  return m_ambient_pso_array != nullptr || m_ambient_pso_2d != nullptr;
++}
++
++void Metal::Gfx::EncodePendingAmbientSample(id<MTLCommandBuffer> cmd_buf)
++{
++  if (!m_pending_ambient_tex || !cmd_buf || !s_ambient_cb_active.load(std::memory_order_acquire))
++  {
++    m_pending_ambient_tex = nullptr;
++    return;
++  }
++
++  id<MTLTexture> src_tex = m_pending_ambient_tex;
++  const MTLTextureType tex_type = [src_tex textureType];
++  if ((tex_type != MTLTextureType2DArray && tex_type != MTLTextureType2D) ||
++      !EnsureAmbientPipelines())
++  {
++    m_pending_ambient_tex = nullptr;
++    return;
++  }
++
++  id<MTLComputePipelineState> pso =
++      (tex_type == MTLTextureType2DArray) ? m_ambient_pso_array : m_ambient_pso_2d;
++  id<MTLBuffer> dst_buf = m_ambient_buffers[m_ambient_ring_index % kAmbientRingSize];
++  m_ambient_ring_index = (m_ambient_ring_index + 1) % kAmbientRingSize;
++  if (!pso || !dst_buf)
++  {
++    m_pending_ambient_tex = nullptr;
++    return;
++  }
++
++  const float tex_w = static_cast<float>(std::max<NSUInteger>(1, [src_tex width]));
++  const float tex_h = static_cast<float>(std::max<NSUInteger>(1, [src_tex height]));
++  AmbientSampleUniforms uniforms{};
++  uniforms.u0 = static_cast<float>(m_pending_ambient_rc.left) / tex_w;
++  uniforms.v0 = static_cast<float>(m_pending_ambient_rc.top) / tex_h;
++  uniforms.du = static_cast<float>(m_pending_ambient_rc.GetWidth()) / tex_w;
++  uniforms.dv = static_cast<float>(m_pending_ambient_rc.GetHeight()) / tex_h;
++
++  id<MTLComputeCommandEncoder> enc = [cmd_buf computeCommandEncoder];
++  if (enc)
++  {
++    [enc setComputePipelineState:pso];
++    [enc setTexture:src_tex atIndex:0];
++    [enc setBuffer:dst_buf offset:0 atIndex:0];
++    [enc setBytes:&uniforms length:sizeof(uniforms) atIndex:1];
++    [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1)
++        threadsPerThreadgroup:MTLSizeMake(kAmbientGridWidth, kAmbientGridHeight, 1)];
++    [enc endEncoding];
++
++    id<MTLBuffer> retained_buf = [dst_buf retain];
++    [cmd_buf addCompletedHandler:^(id<MTLCommandBuffer> completed) {
++      if ([completed status] == MTLCommandBufferStatusCompleted &&
++          s_ambient_cb_active.load(std::memory_order_acquire))
++      {
++        std::lock_guard lock(s_ambient_cb_mutex);
++        if (s_ambient_cb)
++        {
++          s_ambient_cb(static_cast<const std::uint8_t*>([retained_buf contents]),
++                       kAmbientGridWidth, kAmbientGridHeight, s_ambient_cb_user);
++        }
++      }
++      [retained_buf release];
++    }];
++  }
++
++  m_pending_ambient_tex = nullptr;
++}
+ 
+ bool Metal::Gfx::IsHeadless() const
+ {
+@@ -94,7 +302,7 @@ static MTLTextureType FromAbstract(AbstractTextureType type, bool multisample)
      const size_t stride = config.GetStride();
      const size_t buffer_size = stride * static_cast<size_t>(config.height);
  
@@ -2061,7 +2693,7 @@ index 4b744fe..76ed268 100644
      if (type == StagingTextureType::Upload)
        options |= MTLResourceCPUCacheModeWriteCombined;
  
-@@ -288,8 +292,10 @@ static MTLTextureType FromAbstract(AbstractTextureType type, bool multisample)
+@@ -288,8 +496,10 @@ static MTLTextureType FromAbstract(AbstractTextureType type, bool multisample)
  {
    AbstractGfx::OnConfigChanged(bits);
  
@@ -2072,7 +2704,7 @@ index 4b744fe..76ed268 100644
  
    if (bits & CONFIG_CHANGE_BIT_ANISOTROPY)
    {
-@@ -455,9 +461,11 @@ static MTLTextureType FromAbstract(AbstractTextureType type, bool multisample)
+@@ -455,9 +665,11 @@ static MTLTextureType FromAbstract(AbstractTextureType type, bool multisample)
      CheckForSurfaceChange();
      CheckForSurfaceResize();
      m_drawable = MRCRetain([m_layer nextDrawable]);
@@ -2085,6 +2717,14 @@ index 4b744fe..76ed268 100644
    }
  }
  
+@@ -468,6 +680,7 @@ static MTLTextureType FromAbstract(AbstractTextureType type, bool multisample)
+     g_state_tracker->EndRenderPass();
+     if (m_drawable)
+     {
++      EncodePendingAmbientSample(g_state_tracker->GetRenderCmdBuf());
+       // PresentDrawable refuses to allow Dolphin to present faster than the display's refresh rate
+       // when windowed (or fullscreen with vsync enabled, but that's more understandable).
+       // On the other hand, it helps Xcode's GPU captures start and stop on frame boundaries
 diff --git a/Source/Core/VideoBackends/Metal/MTLMain.mm b/Source/Core/VideoBackends/Metal/MTLMain.mm
 index ff8480e..abe07ef 100644
 --- a/Source/Core/VideoBackends/Metal/MTLMain.mm
@@ -2171,6 +2811,46 @@ index 9298c5b..17c0b53 100644
    options.platform = spirv_cross::CompilerMSL::Options::iOS;
    // Otherwise SPIRV-Cross will try to compile subgroup ops to quad ops instead
    // (And crash because there's no quad_min or quad_max)
+diff --git a/Source/Core/VideoCommon/AbstractGfx.h b/Source/Core/VideoCommon/AbstractGfx.h
+index 3a3c72c..f9a7ed4 100644
+--- a/Source/Core/VideoCommon/AbstractGfx.h
++++ b/Source/Core/VideoCommon/AbstractGfx.h
+@@ -9,6 +9,7 @@
+ #include "VideoCommon/RenderState.h"
+ 
+ #include <array>
++#include <cstdint>
+ #include <memory>
+ #include <vector>
+ 
+@@ -182,6 +183,15 @@ public:
+   // the user interface on the output buffer.
+   bool UseGeometryShaderForUI() const;
+ 
++  // Optional host callback for sampling a 16x9 RGBA8 ambient edge light-map from the presented XFB.
++  using AmbientGridCallback = void (*)(const std::uint8_t* rgba_data, std::uint32_t width,
++                                       std::uint32_t height, void* user_data);
++  virtual void SetAmbientGridCallback(AmbientGridCallback /*callback*/, void* /*user_data*/) {}
++  virtual void CaptureAmbientGrid(const AbstractTexture* /*source_texture*/,
++                                  const MathUtil::Rectangle<int>& /*source_rc*/)
++  {
++  }
++
+   // Returns info about the main surface (aka backbuffer)
+   virtual SurfaceInfo GetSurfaceInfo() const = 0;
+ 
+diff --git a/Source/Core/VideoCommon/Present.cpp b/Source/Core/VideoCommon/Present.cpp
+index 7c62730..0508315 100644
+--- a/Source/Core/VideoCommon/Present.cpp
++++ b/Source/Core/VideoCommon/Present.cpp
+@@ -941,6 +941,7 @@ void Presenter::Present(PresentInfo* present_info)
+     AdjustRectanglesToFitBounds(&render_target_rc, &render_source_rc, m_backbuffer_width,
+                                 m_backbuffer_height);
+     RenderXFBToScreen(render_target_rc, m_xfb_entry->texture.get(), render_source_rc);
++    g_gfx->CaptureAmbientGrid(m_xfb_entry->texture.get(), render_source_rc);
+   }
+ 
+   if (m_onscreen_ui)
 diff --git a/module-template/CMakeLists.txt b/module-template/CMakeLists.txt
 index dac92e8..47279aa 100644
 --- a/module-template/CMakeLists.txt
