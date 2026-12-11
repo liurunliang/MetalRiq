@@ -711,7 +711,7 @@ index b1c5a3a..1e55c76 100644
  endif()
  
 diff --git a/Source/Core/Common/BlockingLoop.h b/Source/Core/Common/BlockingLoop.h
-index 472a84b..c17ceca 100644
+index 472a84b..a35095a 100644
 --- a/Source/Core/Common/BlockingLoop.h
 +++ b/Source/Core/Common/BlockingLoop.h
 @@ -6,6 +6,9 @@
@@ -724,60 +724,41 @@ index 472a84b..c17ceca 100644
  
  #include "Common/Event.h"
  #include "Common/Flag.h"
-@@ -129,6 +132,11 @@ public:
-     // But a good implementation should call this before already.
-     Prepare();
- 
-+#if defined(__APPLE__) && TARGET_OS_IPHONE
-+    constexpr int kMaxDoneSpins = 4;
-+    int done_spins = 0;
-+#endif
-+
-     while (!m_shutdown.IsSet())
-     {
-       payload();
-@@ -141,6 +149,9 @@ public:
-         // So we have to assume on finishing the STATE_NEED_EXECUTION state, that there may be some
-         // remaining tasks.
-         // To process this tasks, we call the payload again within the STATE_LAST_EXECUTION state.
-+#if defined(__APPLE__) && TARGET_OS_IPHONE
-+        done_spins = 0;
-+#endif
-         m_running_state--;
-         break;
- 
-@@ -150,6 +161,9 @@ public:
-         // execution of the payload. This means we should be ready now.
-         // But bad luck, Wakeup may have been called right now. So break and rerun the payload
-         // if the state was touched.
-+#if defined(__APPLE__) && TARGET_OS_IPHONE
-+        done_spins = 0;
-+#endif
-         if (m_running_state-- != STATE_LAST_EXECUTION)
-           break;
- 
-@@ -162,6 +176,20 @@ public:
+@@ -162,6 +165,33 @@ public:
        case STATE_DONE:
          // We're done now. So time to check if we want to sleep or if we want to stay in a busy
          // loop.
 +#if defined(__APPLE__) && TARGET_OS_IPHONE
-+        if (m_may_sleep.TestAndClear() || ++done_spins >= kMaxDoneSpins)
++        // Stay in STATE_DONE briefly (yield hint, no syscalls) so bursty mid-frame FIFO packets
++        // wake up lock-free via m_running_state without kernel condvar/mutex thrashing, while
++        // still entering C-state sleep promptly during inter-frame VBlank idle.
++        if (!m_may_sleep.IsSet())
 +        {
-+          done_spins = 0;
-+          // Try to set the sleeping state.
-+          if (m_running_state-- != STATE_DONE)
++          constexpr int kGraceYields = 8192;
++          for (int i = 0; i < kGraceYields; ++i)
++          {
++            if (m_running_state.load(std::memory_order_acquire) != STATE_DONE ||
++                m_may_sleep.IsSet() || m_shutdown.IsSet())
++            {
++              break;
++            }
++#if defined(__aarch64__)
++            asm volatile("yield" ::: "memory");
++#else
++            std::atomic_signal_fence(std::memory_order_seq_cst);
++#endif
++          }
++          if (m_running_state.load(std::memory_order_acquire) != STATE_DONE || m_shutdown.IsSet())
 +            break;
 +        }
-+        else
-+        {
-+          // Brief spin before sleeping to avoid power burn on fanless iOS/tvOS SoCs.
++        m_may_sleep.Clear();
++        if (m_running_state-- != STATE_DONE)
 +          break;
-+        }
 +#else
          if (m_may_sleep.TestAndClear())
          {
            // Try to set the sleeping state.
-@@ -173,6 +201,7 @@ public:
+@@ -173,6 +203,7 @@ public:
            // Busy loop.
            break;
          }
@@ -991,7 +972,7 @@ index eef6896..383da11 100644
      context = std::make_unique<GLContextAGL>();
  #endif
 diff --git a/Source/Core/Common/Hash.cpp b/Source/Core/Common/Hash.cpp
-index a398474..5f8ee36 100644
+index a398474..29ee2e3 100644
 --- a/Source/Core/Common/Hash.cpp
 +++ b/Source/Core/Common/Hash.cpp
 @@ -12,7 +12,7 @@
@@ -999,30 +980,34 @@ index a398474..5f8ee36 100644
  #include "Common/Intrinsics.h"
  
 -#ifdef _M_ARM_64
-+#if defined(_M_ARM_64) || (defined(__aarch64__) && defined(__ARM_FEATURE_CRC32))
++#if defined(_M_ARM_64) || (defined(__aarch64__) && (defined(__ARM_FEATURE_CRC32) || defined(__APPLE__)))
  #ifdef _MSC_VER
  #include <intrin.h>
  #else
-@@ -357,7 +357,7 @@ static u64 GetHash64_SSE42_CRC32(const u8* src, u32 len, u32 samples)
+@@ -357,8 +357,11 @@ static u64 GetHash64_SSE42_CRC32(const u8* src, u32 len, u32 samples)
    return h[0] + (h[1] << 10) + (h[2] << 21) + (h[3] << 32);
  }
  
 -#elif defined(_M_ARM_64)
-+#elif defined(_M_ARM_64) || (defined(__aarch64__) && defined(__ARM_FEATURE_CRC32))
++#elif defined(_M_ARM_64) || (defined(__aarch64__) && (defined(__ARM_FEATURE_CRC32) || defined(__APPLE__)))
  
++#if defined(__APPLE__) && defined(__aarch64__) && !defined(__ARM_FEATURE_CRC32)
++__attribute__((target("crc")))
++#endif
  static u64 GetHash64_ARMv8_CRC32(const u8* src, u32 len, u32 samples)
  {
-@@ -405,6 +405,9 @@ static TextureHashFunction s_texture_hash_func = SetHash64Function;
+   u64 h[4] = {len, 0, 0, 0};
+@@ -405,6 +408,9 @@ static TextureHashFunction s_texture_hash_func = SetHash64Function;
  
  static u64 SetHash64Function(const u8* src, u32 len, u32 samples)
  {
-+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && !defined(_M_ARM_64)
++#if defined(__aarch64__) && (defined(__ARM_FEATURE_CRC32) || defined(__APPLE__)) && !defined(_M_ARM_64)
 +  s_texture_hash_func = &GetHash64_ARMv8_CRC32;
 +#else
    if (cpu_info.bCRC32)
    {
  #if defined(_M_X86_64)
-@@ -417,6 +420,7 @@ static u64 SetHash64Function(const u8* src, u32 len, u32 samples)
+@@ -417,6 +423,7 @@ static u64 SetHash64Function(const u8* src, u32 len, u32 samples)
    {
      s_texture_hash_func = &GetMurmurHash3;
    }
@@ -1322,29 +1307,34 @@ index 14689b4..d190fae 100644
  
  namespace PowerPC
 diff --git a/Source/Core/Core/Core.cpp b/Source/Core/Core/Core.cpp
-index e58579e..67cea25 100644
+index e58579e..2b53660 100644
 --- a/Source/Core/Core/Core.cpp
 +++ b/Source/Core/Core/Core.cpp
-@@ -18,6 +18,8 @@
+@@ -18,6 +18,9 @@
  
  #ifdef _WIN32
  #include <windows.h>
 +#elif defined(__APPLE__)
++#include <TargetConditionals.h>
 +#include <pthread.h>
  #endif
  
  #include "AudioCommon/AudioCommon.h"
-@@ -291,6 +293,9 @@ static void CpuThread(Core::System& system, const std::optional<std::string>& sa
+@@ -291,6 +294,13 @@ static void CpuThread(Core::System& system, const std::optional<std::string>& sa
      Common::SetCurrentThreadName("CPU thread");
    else
      Common::SetCurrentThreadName("CPU-GPU thread");
 +#ifdef __APPLE__
++#if TARGET_OS_TV
 +  pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
++#else
++  pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
++#endif
 +#endif
  
    // This needs to be delayed until after the video backend is ready.
    DolphinAnalytics::Instance().ReportGameStart();
-@@ -435,6 +440,9 @@ static void FifoPlayerThread(Core::System& system, const std::optional<std::stri
+@@ -435,6 +445,9 @@ static void FifoPlayerThread(Core::System& system, const std::optional<std::stri
      // Spawn the GPU thread.
      std::thread gpu_thread{[&] {
        Common::SetCurrentThreadName("Video thread");
@@ -1543,7 +1533,7 @@ index 49c278b..8a748bf 100644
  #elif defined(_M_ARM_64)
    return CPUCore::JITARM64;
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
-index e3581cc..6194977 100644
+index e3581cc..3db270a 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.cpp
 @@ -10,21 +10,26 @@
@@ -1625,16 +1615,18 @@ index e3581cc..6194977 100644
    };
  
    if (!desc)
-@@ -332,6 +348,8 @@ void StaticRecompCore::LoadModule()
+@@ -332,6 +348,10 @@ void StaticRecompCore::LoadModule()
    m_lookup_ram_size = 0;
    m_lookup_exram_size = 0;
    m_chunk_lookup_table.clear();
 +  m_idle_loop_cache.clear();
 +  m_last_idle_pc = 0;
++  m_idle_cache_min_pc = 0xFFFFFFFFu;
++  m_idle_cache_max_pc = 0u;
  
    if (m_module_source.host_call_range_contains)
    {
-@@ -348,11 +366,63 @@ void StaticRecompCore::LoadModule()
+@@ -348,11 +368,73 @@ void StaticRecompCore::LoadModule()
                   desc->num_smc_ranges);
  }
  
@@ -1680,8 +1672,16 @@ index e3581cc..6194977 100644
 +  }
 +
 +  if (m_idle_loop_cache.size() >= 1024)
++  {
 +    m_idle_loop_cache.clear();
++    m_idle_cache_min_pc = 0xFFFFFFFFu;
++    m_idle_cache_max_pc = 0u;
++  }
 +  m_idle_loop_cache.emplace(pc, is_idle);
++  if (pc < m_idle_cache_min_pc)
++    m_idle_cache_min_pc = pc;
++  if (pc > m_idle_cache_max_pc)
++    m_idle_cache_max_pc = pc;
 +  if (is_idle)
 +    m_last_idle_pc = pc;
 +  return is_idle;
@@ -1694,12 +1694,14 @@ index e3581cc..6194977 100644
  
 +  m_idle_loop_cache.clear();
 +  m_last_idle_pc = 0;
++  m_idle_cache_min_pc = 0xFFFFFFFFu;
++  m_idle_cache_max_pc = 0u;
 +
    if (!m_module)
      return;
    std::fill(m_chunk_state.begin(), m_chunk_state.end(), u8{CHUNK_UNVERIFIED});
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
-index d084fea..d4ad2ff 100644
+index d084fea..e207adc 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore.h
 @@ -9,7 +9,9 @@
@@ -1730,11 +1732,13 @@ index d084fea..d4ad2ff 100644
    StaticRecompModuleSource m_module_source;
    const StaticRecompModuleDesc* m_module = nullptr;
    bool m_module_active = false;
-@@ -212,6 +217,8 @@ private:
+@@ -212,6 +217,10 @@ private:
    bool m_collect_dispatch_samples = false;
    bool m_has_rel_modules = false;
    u32 m_idle_pc = 0;
 +  u32 m_last_idle_pc = 0;
++  u32 m_idle_cache_min_pc = 0xFFFFFFFFu;
++  u32 m_idle_cache_max_pc = 0u;
 +  std::unordered_map<u32, bool> m_idle_loop_cache;
  };
  
@@ -1765,10 +1769,10 @@ index d91ec2d..3a80900 100644
  
            // ctx->timebase is refreshed at burst start (SyncIn), and here we
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
-index 491c57e..19dcc76 100644
+index 491c57e..4ac307b 100644
 --- a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
 +++ b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompCore_SMC.cpp
-@@ -339,6 +339,7 @@ void StaticRecompCore::OnICacheInvalidate(u32 address, u32 length)
+@@ -339,35 +339,79 @@ void StaticRecompCore::OnICacheInvalidate(u32 address, u32 length)
  
    if (!m_module_active || length == 0)
      return;
@@ -1776,34 +1780,96 @@ index 491c57e..19dcc76 100644
    u32 linked_address = address;
    ResolveNativeAddress(address, &linked_address, nullptr);
    address = linked_address;
-@@ -370,4 +371,28 @@ void StaticRecompCore::OnICacheInvalidate(u32 address, u32 length)
-       ++m_reverify_events;
-     }
-   }
+   const u32 last = address + (length - 1u);
+ 
+-  // Binary search to find the first chunk index that could possibly overlap (chunk.end > address)
+-  u32 lo = 0;
+-  u32 hi = m_module->num_chunk_ranges;
+-  while (lo < hi)
++  // Fast range reject before binary search when invalidating non-code data/DMA/GX buffers.
++  const u32 num_ranges = m_module->num_chunk_ranges;
++  if (num_ranges > 0 && last >= m_module->chunk_ranges[0].start &&
++      address < m_module->chunk_ranges[num_ranges - 1].end)
+   {
+-    const u32 mid = lo + (hi - lo) / 2;
+-    if (m_module->chunk_ranges[mid].end <= address)
+-      lo = mid + 1;
+-    else
+-      hi = mid;
++    // Binary search to find the first chunk index that could possibly overlap (chunk.end > address)
++    u32 lo = 0;
++    u32 hi = num_ranges;
++    while (lo < hi)
++    {
++      const u32 mid = lo + (hi - lo) / 2;
++      if (m_module->chunk_ranges[mid].end <= address)
++        lo = mid + 1;
++      else
++        hi = mid;
++    }
 +
++    for (u32 i = lo; i < num_ranges; ++i)
++    {
++      const auto& chunk = m_module->chunk_ranges[i];
++      if (chunk.start > last)
++        break;
++
++      if (m_chunk_state[i] != CHUNK_UNVERIFIED)
++      {
++        if (m_chunk_state[i] == CHUNK_FAILED)
++          --m_failed_chunks;
++        m_chunk_state[i] = CHUNK_UNVERIFIED;
++        ++m_reverify_events;
++      }
++    }
+   }
+ 
+-  for (u32 i = lo; i < m_module->num_chunk_ranges; ++i)
 +  if (!m_idle_loop_cache.empty())
-+  {
+   {
+-    const auto& chunk = m_module->chunk_ranges[i];
+-    if (chunk.start > last)
+-      break;
+-
+-    if (m_chunk_state[i] != CHUNK_UNVERIFIED)
 +    const u32 runtime_last =
 +        (static_cast<u64>(runtime_address) + length - 1u > 0xFFFFFFFFull) ?
 +            0xFFFFFFFFu :
 +            runtime_address + (length - 1u);
-+    for (auto it = m_idle_loop_cache.begin(); it != m_idle_loop_cache.end();)
-+    {
-+      // Conservative 64-byte window covering the max 16-instruction idle loop body.
-+      const u32 pc = it->first;
-+      const u32 pc_end = pc <= 0xFFFFFFC0u ? pc + 63u : 0xFFFFFFFFu;
-+      if (pc <= runtime_last && pc_end >= runtime_address)
++    const u32 max_pc_end =
++        m_idle_cache_max_pc <= 0xFFFFFFC0u ? m_idle_cache_max_pc + 63u : 0xFFFFFFFFu;
++    if (runtime_last >= m_idle_cache_min_pc && runtime_address <= max_pc_end)
+     {
+-      if (m_chunk_state[i] == CHUNK_FAILED)
+-        --m_failed_chunks;
+-      m_chunk_state[i] = CHUNK_UNVERIFIED;
+-      ++m_reverify_events;
++      u32 new_min = 0xFFFFFFFFu;
++      u32 new_max = 0u;
++      for (auto it = m_idle_loop_cache.begin(); it != m_idle_loop_cache.end();)
 +      {
-+        if (m_last_idle_pc == pc)
-+          m_last_idle_pc = 0;
-+        it = m_idle_loop_cache.erase(it);
++        // Conservative 64-byte window covering the max 16-instruction idle loop body.
++        const u32 pc = it->first;
++        const u32 pc_end = pc <= 0xFFFFFFC0u ? pc + 63u : 0xFFFFFFFFu;
++        if (pc <= runtime_last && pc_end >= runtime_address)
++        {
++          if (m_last_idle_pc == pc)
++            m_last_idle_pc = 0;
++          it = m_idle_loop_cache.erase(it);
++        }
++        else
++        {
++          if (pc < new_min)
++            new_min = pc;
++          if (pc > new_max)
++            new_max = pc;
++          ++it;
++        }
 +      }
-+      else
-+      {
-+        ++it;
-+      }
-+    }
-+  }
++      m_idle_cache_min_pc = new_min;
++      m_idle_cache_max_pc = new_max;
+     }
+   }
  }
 diff --git a/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp b/Source/Core/Core/PowerPC/StaticRecomp/StaticRecompLockstep.cpp
 index 2bed07c..7365841 100644
@@ -1902,7 +1968,7 @@ index 5b0729a..7c2a764 100644
  protected:
 diff --git a/Source/Core/DolphinNoGUI/PlatformIOS.cpp b/Source/Core/DolphinNoGUI/PlatformIOS.cpp
 new file mode 100644
-index 0000000..5fdc94b
+index 0000000..40c90c6
 --- /dev/null
 +++ b/Source/Core/DolphinNoGUI/PlatformIOS.cpp
 @@ -0,0 +1,55 @@
@@ -2063,7 +2129,7 @@ index 8f7f4ba..2f4e76f 100644
  #endif
  #if defined(HAVE_LIBEVDEV) && defined(HAVE_LIBUDEV)
 diff --git a/Source/Core/InputCommon/ControllerInterface/Quartz/QuartzKeyboardAndMouse.mm b/Source/Core/InputCommon/ControllerInterface/Quartz/QuartzKeyboardAndMouse.mm
-index 5f0022c..6c22c10 100644
+index 5f0022c..700d9ad 100644
 --- a/Source/Core/InputCommon/ControllerInterface/Quartz/QuartzKeyboardAndMouse.mm
 +++ b/Source/Core/InputCommon/ControllerInterface/Quartz/QuartzKeyboardAndMouse.mm
 @@ -3,6 +3,10 @@
@@ -2077,7 +2143,7 @@ index 5f0022c..6c22c10 100644
  #include <map>
  #include <mutex>
  
-@@ -14,6 +18,97 @@
+@@ -14,6 +18,116 @@
  #include "InputCommon/ControllerInterface/ControllerInterface.h"
  #include "InputCommon/ControllerInterface/Quartz/Quartz.h"
  
@@ -2085,6 +2151,7 @@ index 5f0022c..6c22c10 100644
 +{
 +std::array<std::atomic<bool>, 128> s_nsevent_key_state{};
 +std::atomic<bool> s_nsevent_monitor_installed{false};
++__weak NSWindow* s_game_window = nil;
 +
 +void ClearAllKeyStates()
 +{
@@ -2102,6 +2169,16 @@ index 5f0022c..6c22c10 100644
 +    [NSEvent addLocalMonitorForEventsMatchingMask:(NSEventMaskKeyDown | NSEventMaskKeyUp |
 +                                                   NSEventMaskFlagsChanged)
 +                                          handler:^NSEvent*(NSEvent* event) {
++                                            // Do not capture or swallow keys while a secondary
++                                            // window (e.g. key binding settings) or modal alert is
++                                            // active, so dialogs and key-capture controls work.
++                                            NSWindow* game_window = s_game_window;
++                                            if ([NSApp modalWindow] != nil ||
++                                                (game_window != nil &&
++                                                 [NSApp keyWindow] != game_window))
++                                            {
++                                              return event;
++                                            }
 +                                            const NSEventType type = [event type];
 +                                            const unsigned short kc = [event keyCode];
 +                                            if (type == NSEventTypeKeyDown)
@@ -2163,6 +2240,14 @@ index 5f0022c..6c22c10 100644
 +                usingBlock:^(NSNotification*) {
 +                  ClearAllKeyStates();
 +                }];
++    [[NSNotificationCenter defaultCenter]
++        addObserverForName:NSWindowDidResignKeyNotification
++                    object:nil
++                     queue:nil
++                usingBlock:^(NSNotification* note) {
++                  if (s_game_window == nil || [note object] == s_game_window)
++                    ClearAllKeyStates();
++                }];
 +  };
 +
 +  if ([NSThread isMainThread])
@@ -2175,7 +2260,7 @@ index 5f0022c..6c22c10 100644
  /// Helper class to get window position data from threads other than the main thread
  @interface DolWindowPositionObserver : NSObject
  
-@@ -191,7 +286,9 @@ - (void)dealloc
+@@ -191,7 +305,9 @@ - (void)dealloc
  
  ControlState KeyboardAndMouse::Key::GetState() const
  {
@@ -2186,10 +2271,11 @@ index 5f0022c..6c22c10 100644
  }
  
  std::string KeyboardAndMouse::Key::GetName() const
-@@ -235,6 +332,7 @@ - (void)dealloc
+@@ -235,6 +351,8 @@ - (void)dealloc
  {
    NSView* cocoa_view = (__bridge NSView*)view;
    m_window_pos_observer = [[DolWindowPositionObserver alloc] initWithView:cocoa_view];
++  s_game_window = [cocoa_view window];
 +  EnsureKeyEventMonitorInstalled();
  }
  
@@ -2407,10 +2493,10 @@ index e56dd03..b35c7b6 100644
  if(WIN32)
    if(MSVC)
 diff --git a/Source/Core/VideoBackends/Metal/MTLGfx.h b/Source/Core/VideoBackends/Metal/MTLGfx.h
-index fc9fca0..8ffa143 100644
+index fc9fca0..ee92ea1 100644
 --- a/Source/Core/VideoBackends/Metal/MTLGfx.h
 +++ b/Source/Core/VideoBackends/Metal/MTLGfx.h
-@@ -71,10 +71,17 @@ public:
+@@ -71,10 +71,18 @@ public:
                               u32 groupsize_z, u32 groups_x, u32 groups_y, u32 groups_z) override;
    bool BindBackbuffer(const ClearColor& clear_color = {}) override;
    void PresentBackbuffer() override;
@@ -2424,11 +2510,12 @@ index fc9fca0..8ffa143 100644
 +  static constexpr u32 kAmbientGridWidth = 16;
 +  static constexpr u32 kAmbientGridHeight = 9;
 +  static constexpr u32 kAmbientRingSize = 4;
++  static constexpr u32 kAmbientSampleInterval = 3;
 +
    MRCOwned<CAMetalLayer*> m_layer;
    MRCOwned<id<CAMetalDrawable>> m_drawable;
    std::unique_ptr<Texture> m_bb_texture;
-@@ -83,6 +90,16 @@ private:
+@@ -83,6 +91,17 @@ private:
    u32 m_staging_texture_counter = 0;
    std::array<u32, 4> m_shader_counter = {};
  
@@ -2436,6 +2523,7 @@ index fc9fca0..8ffa143 100644
 +  MRCOwned<id<MTLComputePipelineState>> m_ambient_pso_2d;
 +  std::array<MRCOwned<id<MTLBuffer>>, kAmbientRingSize> m_ambient_buffers;
 +  u32 m_ambient_ring_index = 0;
++  u32 m_ambient_frame_counter = 0;
 +  bool m_ambient_init_attempted = false;
 +  MRCOwned<id<MTLTexture>> m_pending_ambient_tex;
 +  MathUtil::Rectangle<int> m_pending_ambient_rc{};
@@ -2446,7 +2534,7 @@ index fc9fca0..8ffa143 100644
    void CheckForSurfaceResize();
    void SetupSurface();
 diff --git a/Source/Core/VideoBackends/Metal/MTLGfx.mm b/Source/Core/VideoBackends/Metal/MTLGfx.mm
-index 4b744fe..e6f1986 100644
+index 4b744fe..9b49f83 100644
 --- a/Source/Core/VideoBackends/Metal/MTLGfx.mm
 +++ b/Source/Core/VideoBackends/Metal/MTLGfx.mm
 @@ -3,6 +3,8 @@
@@ -2458,7 +2546,7 @@ index 4b744fe..e6f1986 100644
  #include "VideoBackends/Metal/MTLBoundingBox.h"
  #include "VideoBackends/Metal/MTLObjectCache.h"
  #include "VideoBackends/Metal/MTLPipeline.h"
-@@ -16,18 +18,224 @@
+@@ -16,18 +18,232 @@
  #include "VideoCommon/Present.h"
  #include "VideoCommon/VideoBackendBase.h"
  
@@ -2511,6 +2599,14 @@ index 4b744fe..e6f1986 100644
 +                                    const MathUtil::Rectangle<int>& source_rc)
 +{
 +  if (!source_texture || !s_ambient_cb_active.load(std::memory_order_acquire))
++  {
++    m_pending_ambient_tex = nullptr;
++    m_ambient_frame_counter = 0;
++    return;
++  }
++  // Sample ambient border at ~20 Hz (every 3rd Wii field) to cut GPU compute encoder switches
++  // and completion-handler overhead by 67% with identical temporally smoothed visuals.
++  if ((m_ambient_frame_counter++ % kAmbientSampleInterval) != 0u)
 +  {
 +    m_pending_ambient_tex = nullptr;
 +    return;
@@ -2684,7 +2780,7 @@ index 4b744fe..e6f1986 100644
  
  bool Metal::Gfx::IsHeadless() const
  {
-@@ -94,7 +302,7 @@ static MTLTextureType FromAbstract(AbstractTextureType type, bool multisample)
+@@ -94,7 +310,7 @@ static MTLTextureType FromAbstract(AbstractTextureType type, bool multisample)
      const size_t stride = config.GetStride();
      const size_t buffer_size = stride * static_cast<size_t>(config.height);
  
@@ -2693,7 +2789,7 @@ index 4b744fe..e6f1986 100644
      if (type == StagingTextureType::Upload)
        options |= MTLResourceCPUCacheModeWriteCombined;
  
-@@ -288,8 +496,10 @@ static MTLTextureType FromAbstract(AbstractTextureType type, bool multisample)
+@@ -288,8 +504,10 @@ static MTLTextureType FromAbstract(AbstractTextureType type, bool multisample)
  {
    AbstractGfx::OnConfigChanged(bits);
  
@@ -2704,7 +2800,7 @@ index 4b744fe..e6f1986 100644
  
    if (bits & CONFIG_CHANGE_BIT_ANISOTROPY)
    {
-@@ -455,9 +665,11 @@ static MTLTextureType FromAbstract(AbstractTextureType type, bool multisample)
+@@ -455,9 +673,11 @@ static MTLTextureType FromAbstract(AbstractTextureType type, bool multisample)
      CheckForSurfaceChange();
      CheckForSurfaceResize();
      m_drawable = MRCRetain([m_layer nextDrawable]);
@@ -2717,7 +2813,7 @@ index 4b744fe..e6f1986 100644
    }
  }
  
-@@ -468,6 +680,7 @@ static MTLTextureType FromAbstract(AbstractTextureType type, bool multisample)
+@@ -468,17 +688,24 @@ static MTLTextureType FromAbstract(AbstractTextureType type, bool multisample)
      g_state_tracker->EndRenderPass();
      if (m_drawable)
      {
@@ -2725,6 +2821,23 @@ index 4b744fe..e6f1986 100644
        // PresentDrawable refuses to allow Dolphin to present faster than the display's refresh rate
        // when windowed (or fullscreen with vsync enabled, but that's more understandable).
        // On the other hand, it helps Xcode's GPU captures start and stop on frame boundaries
+       // which is convenient.  Put it here as a default-off config, which we can override in Xcode.
+       // It also seems to improve frame pacing, so enable it by default with vsync
++#if TARGET_OS_IPHONE
++      // On iOS/tvOS, schedule drawable presentation directly on the command buffer so CoreAnimation
++      // paces ProMotion frames on the GPU timeline without bouncing through a CPU scheduled handler.
++      [g_state_tracker->GetRenderCmdBuf() presentDrawable:m_drawable];
++#else
+       if (g_ActiveConfig.iUsePresentDrawable == TriState::On ||
+           (g_ActiveConfig.iUsePresentDrawable == TriState::Auto && g_ActiveConfig.bVSyncActive))
+         [g_state_tracker->GetRenderCmdBuf() presentDrawable:m_drawable];
+       else
+         [g_state_tracker->GetRenderCmdBuf()
+             addScheduledHandler:[drawable = std::move(m_drawable)](id) { [drawable present]; }];
++#endif
+       m_backbuffer->UpdateBackbufferTexture(nullptr);
+       m_drawable = nullptr;
+     }
 diff --git a/Source/Core/VideoBackends/Metal/MTLMain.mm b/Source/Core/VideoBackends/Metal/MTLMain.mm
 index ff8480e..abe07ef 100644
 --- a/Source/Core/VideoBackends/Metal/MTLMain.mm

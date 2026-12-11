@@ -35,14 +35,14 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)clearControllerInputsImmediately;
 - (void)clearAllTransientInputs;
 
-// Multi-port (0 = 1P, 1 = 2P) & Wii IR pointer API.
+// Multi-port (0 = 1P, 1 = 2P) & frame-exact native menu bridge API.
 - (void)setTouchMask:(RHFWiiButtonMask)mask forPort:(int)port;
 - (void)setControllerMask:(RHFWiiButtonMask)mask forPort:(int)port;
+- (void)setMenuBridgeMask:(RHFWiiButtonMask)mask forPort:(int)port;
 - (void)pulseButtons:(RHFWiiButtonMask)mask durationMs:(uint32_t)durationMs forPort:(int)port;
 - (void)clearControllerInputsImmediatelyForPort:(int)port;
 
-// normX: [-1 (left), +1 (right)], normY: UIKit [-1 (top), +1 (bottom)].
-// Internally converts normY to Dolphin WIIMOTE_IR_Y (+1 top, -1 bottom).
+// Wii IR pointer is permanently disabled (always forced hidden / NaN).
 - (void)setPointerNormalizedX:(double)normX
                   normalizedY:(double)normY
                       visible:(BOOL)visible

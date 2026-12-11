@@ -106,10 +106,16 @@ void RHFAmbientGridCallbackBridge(const std::uint8_t* rgba, std::uint32_t width,
 }
 
 void RHFDiscFileReadCallbackBridge(const char* path, void* user_data);
+void RHFCpuFrameCallbackBridge(moderngekko::Runtime::GuestMemoryReadFn read_fn,
+                               moderngekko::Runtime::GuestMemoryWriteFn write_fn,
+                               void* memory_ctx, void* user_data);
 }  // namespace
 
 @interface RHFGameViewController ()
 - (void)handleDiscFileReadPath:(const char*)path;
+- (void)handleCpuFrameWithRead:(RHFGuestMemoryReadFn)readFn
+                         write:(RHFGuestMemoryWriteFn)writeFn
+                 memoryContext:(void*)memoryCtx;
 @end
 
 namespace
@@ -119,6 +125,15 @@ void RHFDiscFileReadCallbackBridge(const char* path, void* user_data)
   RHFGameViewController* vc = (__bridge RHFGameViewController*)user_data;
   if (vc)
     [vc handleDiscFileReadPath:path];
+}
+
+void RHFCpuFrameCallbackBridge(moderngekko::Runtime::GuestMemoryReadFn read_fn,
+                               moderngekko::Runtime::GuestMemoryWriteFn write_fn,
+                               void* memory_ctx, void* user_data)
+{
+  RHFGameViewController* vc = (__bridge RHFGameViewController*)user_data;
+  if (vc)
+    [vc handleCpuFrameWithRead:read_fn write:write_fn memoryContext:memory_ctx];
 }
 }  // namespace
 
@@ -243,13 +258,18 @@ void RHFDiscFileReadCallbackBridge(const char* path, void* user_data)
       [strongSelf->_inputMixer setTouchMask:mask forPort:1];
   };
 
-  _touchView.onMenuPointerUpdated = ^(double normX, double normY, BOOL visible) {
+  _touchView.onDirectMenuTap = ^(double normX, double normY) {
     RHFGameViewController* strongSelf = weakSelf;
     if (strongSelf)
-      [strongSelf->_inputMixer setPointerNormalizedX:normX
-                                         normalizedY:normY
-                                             visible:visible
-                                             forPort:0];
+      [strongSelf->_sceneClassifier enqueueDirectMenuTapNormalizedX:normX normalizedY:normY];
+  };
+
+  _touchView.onDirectMenuPan = ^(double deltaNormX, double deltaNormY, BOOL ended) {
+    RHFGameViewController* strongSelf = weakSelf;
+    if (strongSelf)
+      [strongSelf->_sceneClassifier enqueueDirectMenuPanDeltaX:deltaNormX
+                                                        deltaY:deltaNormY
+                                                         ended:ended];
   };
 
   _touchView.onPulseButtonsRequested = ^(RHFWiiButtonMask mask, uint32_t durationMs, int port) {
@@ -413,6 +433,30 @@ void RHFDiscFileReadCallbackBridge(const char* path, void* user_data)
                        }
                      });
     }
+  });
+}
+
+- (void)handleCpuFrameWithRead:(RHFGuestMemoryReadFn)readFn
+                         write:(RHFGuestMemoryWriteFn)writeFn
+                 memoryContext:(void*)memoryCtx
+{
+  RHFSceneTouchDescriptor updated{};
+  if (![_sceneClassifier processCpuFrameWithRead:readFn
+                                           write:writeFn
+                                   memoryContext:memoryCtx
+                                      inputMixer:_inputMixer
+                                   outDescriptor:&updated])
+  {
+    return;
+  }
+
+  __weak RHFGameViewController* weakSelf = self;
+  dispatch_async(dispatch_get_main_queue(), ^{
+    RHFGameViewController* strongSelf = weakSelf;
+    if (!strongSelf)
+      return;
+    strongSelf->_touchView.sceneDescriptor = updated;
+    [strongSelf refreshVoicePlayArmedState];
   });
 }
 
@@ -593,6 +637,7 @@ void RHFDiscFileReadCallbackBridge(const char* path, void* user_data)
 
   _runtime = std::move(created.runtime);
   [_inputMixer attachRuntime:_runtime.get()];
+  _runtime->SetCpuFrameCallback(&RHFCpuFrameCallbackBridge, (__bridge void*)self);
   [self syncAmbientCallbackWithRuntime];
   [self refreshVoicePlayArmedState];
 
@@ -626,6 +671,7 @@ void RHFDiscFileReadCallbackBridge(const char* path, void* user_data)
 
   if (_runtime)
   {
+    _runtime->SetCpuFrameCallback(nullptr, nullptr);
     _runtime->SetAmbientGridCallback(nullptr, nullptr);
     _runtime->RequestStop();
   }
@@ -746,8 +792,12 @@ void RHFDiscFileReadCallbackBridge(const char* path, void* user_data)
   const RHFSceneTouchDescriptor d = _touchView.sceneDescriptor;
   switch (d.mode)
   {
-  case RHFSceneTouchModeMenu:
-    return @"菜单（原生 IR 直触）";
+  case RHFSceneTouchModeTitleAB:
+    return @"标题画面（全屏 A+B）";
+  case RHFSceneTouchModeTapAdvanceA:
+    return @"过场 / 结算（轻触继续）";
+  case RHFSceneTouchModeDirectMenu:
+    return d.isPauseOverlay ? @"暂停菜单（原生直触）" : @"菜单（原生直触）";
   case RHFSceneTouchModeGameplay2P:
     return d.twoPlayerUsesABChord ? @"双人同屏（1P/2P · A + A+B）" : @"双人同屏（1P/2P · 纯 A）";
   case RHFSceneTouchModeGameplay1P:
@@ -789,9 +839,16 @@ void RHFDiscFileReadCallbackBridge(const char* path, void* user_data)
   {
     controllerStatus = @"未连接（触屏模式）";
   }
-  NSString* msg = [NSString stringWithFormat:@"帧率：%.1f FPS · 场景：%@\n资源：%@\n手柄：%@\n音频：%@",
-                                             fps, [self sceneStatusSummary], dataSource,
-                                             controllerStatus, audio.currentRouteSummary];
+  const CGSize viewSz = self.view.bounds.size;
+  const CGRect canvas = _touchView.videoCanvasFrame;
+  NSString* touchDiag = [NSString
+      stringWithFormat:@"%@ · V%.0fx%.0f C(%.0f,%.0f %.0fx%.0f)",
+                       [_sceneClassifier diagnosticSummary], viewSz.width, viewSz.height,
+                       canvas.origin.x, canvas.origin.y, canvas.size.width, canvas.size.height];
+  NSString* msg =
+      [NSString stringWithFormat:@"帧率：%.1f FPS · 场景：%@\n资源：%@\n手柄：%@\n音频：%@\n诊断：%@",
+                                 fps, [self sceneStatusSummary], dataSource, controllerStatus,
+                                 audio.currentRouteSummary, touchDiag];
 
   UIAlertController* sheet =
       [UIAlertController alertControllerWithTitle:@"节奏天国 · 快捷设置"
