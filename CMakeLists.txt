@@ -401,15 +401,20 @@ else()
     src/macos_host_bridge.mm
     src/RHFMacControllerHost.h
     src/RHFMacControllerHost.mm
+    src/RHFMacKeyConfigWindow.h
+    src/RHFMacKeyConfigWindow.mm
     "${RHF_SHARED_APPLE_DIR}/RHFRhythmInputMixer.h"
     "${RHF_SHARED_APPLE_DIR}/RHFRhythmInputMixer.mm"
     "${RHF_SHARED_APPLE_DIR}/RHFGameControllerBridge.h"
     "${RHF_SHARED_APPLE_DIR}/RHFGameControllerBridge.mm"
   )
 
-  set_source_files_properties(src/macos_host_bridge.mm PROPERTIES
-    COMPILE_OPTIONS "-fobjc-arc"
-    COMPILE_DEFINITIONS "FMT_EXCEPTIONS=0"
+  set_source_files_properties(
+    src/macos_host_bridge.mm
+    src/RHFMacKeyConfigWindow.mm
+    PROPERTIES
+      COMPILE_OPTIONS "-fobjc-arc"
+      COMPILE_DEFINITIONS "FMT_EXCEPTIONS=0"
   )
 
   set_source_files_properties(
@@ -428,8 +433,11 @@ else()
   target_link_libraries(MetalRiq PRIVATE
     ModernGekko::Runtime
     "g${RHF_GAME_ID}_recomp"
+    core
     discio
+    inputcommon
     "-framework AppKit"
+    "-framework Carbon"
     "-framework Foundation"
     "-framework GameController"
     "-framework UniformTypeIdentifiers"

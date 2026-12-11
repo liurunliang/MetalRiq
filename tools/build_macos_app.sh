@@ -35,8 +35,13 @@ done
 LOGO_DUMP_DIR="${DUMP_DIR:-${BUNDLE_GAME_DATA:-${ROOT_DIR}/extracted/SOMJ01}}"
 
 echo "=== Building macOS Zero-JIT single binary ==="
-if [[ ! -f "${BUILD_DIR}/build.ninja" ]]; then
-  cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -G Ninja -DCMAKE_BUILD_TYPE=Release
+if [[ ! -f "${BUILD_DIR}/build.ninja" && ! -f "${BUILD_DIR}/Makefile" ]]; then
+  if command -v ninja >/dev/null 2>&1; then
+    CMAKE_GEN="Ninja"
+  else
+    CMAKE_GEN="Unix Makefiles"
+  fi
+  cmake -S "${ROOT_DIR}" -B "${BUILD_DIR}" -G "${CMAKE_GEN}" -DCMAKE_BUILD_TYPE=Release
 fi
 cmake --build "${BUILD_DIR}" --target MetalRiq -j"${JOBS}"
 

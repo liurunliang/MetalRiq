@@ -215,13 +215,21 @@ bool PromptAndImportGameData(const std::string& dest_game_dir)
       return false;
 
     NSURL* selectedURL = panel.URL;
+    NSString* selectedPath = selectedURL.path;
+    const char* selectedFSPath = selectedURL.fileSystemRepresentation;
+    if (selectedPath.length == 0 || !selectedFSPath || selectedFSPath[0] == '\0')
+      return false;
+    const std::string selectedPathStr(selectedFSPath);
 
     // Show lightweight progress window while DiscIO extracts on a background queue.
+    // Under ARC, NSWindow defaults to releasedWhenClosed = YES; disable it so calling
+    // [progressWindow close] does not over-release the strong ARC reference on scope exit.
     NSRect winRect = NSMakeRect(0, 0, 460, 128);
     NSWindow* progressWindow = [[NSWindow alloc] initWithContentRect:winRect
                                                            styleMask:NSWindowStyleMaskTitled
                                                              backing:NSBackingStoreBuffered
                                                                defer:NO];
+    progressWindow.releasedWhenClosed = NO;
     progressWindow.title = @"MetalRiq · 正在导入 SOMJ01";
     [progressWindow center];
 
@@ -247,167 +255,192 @@ bool PromptAndImportGameData(const std::string& dest_game_dir)
     NSString* destPath = [NSString stringWithUTF8String:dest_game_dir.c_str()];
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-      auto updateUI = ^(double value, NSString* text) {
-        dispatch_async(dispatch_get_main_queue(), ^{
-          progressBar.doubleValue = value;
-          statusLabel.stringValue = text;
-        });
-      };
-
-      NSFileManager* fm = [NSFileManager defaultManager];
-      NSString* parentDir = [destPath stringByDeletingLastPathComponent];
-      [fm createDirectoryAtPath:parentDir withIntermediateDirectories:YES attributes:nil error:nil];
-
-      NSString* uuid = [NSUUID UUID].UUIDString;
-      NSString* stagePath =
-          [parentDir stringByAppendingPathComponent:
-                         [NSString stringWithFormat:@"GameData.import-%@", uuid]];
-      NSString* rollbackPath =
-          [parentDir stringByAppendingPathComponent:
-                         [NSString stringWithFormat:@"GameData.rollback-%@", uuid]];
-
-      BOOL isDir = NO;
-      if (![fm fileExistsAtPath:selectedURL.path isDirectory:&isDir])
+      @autoreleasepool
       {
-        errorMsg = @"找不到所选文件或文件夹。";
-      }
-      else if (isDir)
-      {
-        updateUI(0.25, @"正在校验并复制 SOMJ01 目录…");
-        if (!IsValidSOMJ01Directory(selectedURL.path.UTF8String))
+        BOOL workerOK = NO;
+        NSString* workerErr = nil;
+
+        auto updateUI = ^(double value, NSString* text) {
+          dispatch_async(dispatch_get_main_queue(), ^{
+            progressBar.doubleValue = value;
+            statusLabel.stringValue = text;
+          });
+        };
+
+        NSFileManager* fm = [NSFileManager defaultManager];
+        NSString* parentDir = [destPath stringByDeletingLastPathComponent];
+        [fm createDirectoryAtPath:parentDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+        // Clean up any leftover staging directories from previously interrupted imports.
+        NSArray<NSString*>* existingItems = [fm contentsOfDirectoryAtPath:parentDir error:nil];
+        for (NSString* item in existingItems)
         {
-          errorMsg = @"所选目录不是有效的日版 SOMJ01 解包目录（缺少 sys/boot.bin、sys/main.dol 或 files/）。";
+          if ([item hasPrefix:@"GameData.import-"] || [item hasPrefix:@"GameData.rollback-"])
+            [fm removeItemAtPath:[parentDir stringByAppendingPathComponent:item] error:nil];
         }
-        else
+
+        NSString* uuid = [NSUUID UUID].UUIDString;
+        NSString* stagePath =
+            [parentDir stringByAppendingPathComponent:
+                           [NSString stringWithFormat:@"GameData.import-%@", uuid]];
+        NSString* rollbackPath =
+            [parentDir stringByAppendingPathComponent:
+                           [NSString stringWithFormat:@"GameData.rollback-%@", uuid]];
+
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:selectedPath isDirectory:&isDir])
         {
-          NSError* copyErr = nil;
-          if (![fm copyItemAtPath:selectedURL.path toPath:stagePath error:&copyErr])
+          workerErr = @"找不到所选文件或文件夹。";
+        }
+        else if (isDir)
+        {
+          updateUI(0.25, @"正在校验并复制 SOMJ01 目录…");
+          if (!IsValidSOMJ01Directory(selectedPathStr))
           {
-            errorMsg =
-                [NSString stringWithFormat:@"复制失败：%@", copyErr.localizedDescription];
+            workerErr = @"所选目录不是有效的日版 SOMJ01 解包目录（缺少 sys/boot.bin、sys/main.dol 或 files/）。";
           }
           else
           {
-            importOK = YES;
-          }
-        }
-      }
-      else
-      {
-        updateUI(0.08, @"正在解析 Wii 镜像…");
-        std::unique_ptr<DiscIO::Volume> volume = DiscIO::CreateVolume(selectedURL.path.UTF8String);
-        if (!volume)
-        {
-          errorMsg = @"无法打开该镜像文件，请确认其为合法的 .rvz / .iso / .wbfs / .gcz / .wia 镜像。";
-        }
-        else
-        {
-          const DiscIO::Partition partition = volume->GetGamePartition();
-          const std::string game_id = volume->GetGameID(partition);
-          if (game_id != kExpectedDiscID)
-          {
-            errorMsg = [NSString
-                stringWithFormat:@"镜像版本不匹配：检测到 %s，需要日版 %s。",
-                                 game_id.empty() ? "未知" : game_id.c_str(), kExpectedDiscID];
-          }
-          else if (const DiscIO::FileSystem* filesystem = volume->GetFileSystem(partition);
-                   !filesystem)
-          {
-            errorMsg = @"无法读取 Wii 镜像文件系统。";
-          }
-          else
-          {
-            std::error_code ec;
-            fs::create_directories(fs::path(stagePath.UTF8String) / "files", ec);
-            updateUI(0.15, @"正在解包系统分区 (main.dol / FST)…");
-            if (!DiscIO::ExportSystemData(*volume, partition, stagePath.UTF8String))
+            NSError* copyErr = nil;
+            if (![fm copyItemAtPath:selectedPath toPath:stagePath error:&copyErr])
             {
-              errorMsg = @"解包 Wii 系统分区失败。";
+              workerErr =
+                  [NSString stringWithFormat:@"复制失败：%@", copyErr.localizedDescription];
             }
             else
             {
-              size_t total = 0;
-              const auto countFiles = [&](auto& selfRef, const DiscIO::FileInfo& node) -> void {
-                for (const auto& child : node)
-                {
-                  ++total;
-                  if (child.IsDirectory())
-                    selfRef(selfRef, child);
-                }
-              };
-              countFiles(countFiles, filesystem->GetRoot());
-              if (total == 0)
-                total = 1;
-
-              size_t current = 0;
-              const std::string filesDest = (fs::path(stagePath.UTF8String) / "files").string();
-              DiscIO::ExportDirectory(
-                  *volume, partition, filesystem->GetRoot(), true, "", filesDest,
-                  [&](const std::string&) -> bool {
-                    ++current;
-                    if ((current % 8) == 0 || current == total)
-                    {
-                      const double frac =
-                          0.18 + 0.78 * (static_cast<double>(current) / static_cast<double>(total));
-                      updateUI(frac,
-                               [NSString stringWithFormat:@"正在解包资源 (%zu / %zu)…", current,
-                                                          total]);
-                    }
-                    return false;
-                  });
-              importOK = IsValidSOMJ01Directory(stagePath.UTF8String);
-              if (!importOK)
-                errorMsg = @"解包后校验失败：缺少完整的 SOMJ01 数据。";
+              workerOK = YES;
             }
           }
         }
-      }
-
-      if (importOK)
-      {
-        updateUI(0.98, @"正在部署到 Application Support…");
-        BOOL hadOld = [fm fileExistsAtPath:destPath];
-        if (hadOld)
-          [fm moveItemAtPath:destPath toPath:rollbackPath error:nil];
-        NSError* moveErr = nil;
-        if (![fm moveItemAtPath:stagePath toPath:destPath error:&moveErr])
+        else
         {
+          updateUI(0.08, @"正在解析 Wii 镜像…");
+          std::unique_ptr<DiscIO::Volume> volume = DiscIO::CreateVolume(selectedPathStr);
+          if (!volume)
+          {
+            workerErr = @"无法打开该镜像文件，请确认其为合法的 .rvz / .iso / .wbfs / .gcz / .wia 镜像。";
+          }
+          else
+          {
+            const DiscIO::Partition partition = volume->GetGamePartition();
+            const std::string game_id = volume->GetGameID(partition);
+            if (game_id != kExpectedDiscID)
+            {
+              workerErr = [NSString
+                  stringWithFormat:@"镜像版本不匹配：检测到 %s，需要日版 %s。",
+                                   game_id.empty() ? "未知" : game_id.c_str(), kExpectedDiscID];
+            }
+            else if (const DiscIO::FileSystem* filesystem = volume->GetFileSystem(partition);
+                     !filesystem)
+            {
+              workerErr = @"无法读取 Wii 镜像文件系统。";
+            }
+            else
+            {
+              std::error_code ec;
+              fs::create_directories(fs::path(stagePath.fileSystemRepresentation) / "files", ec);
+              updateUI(0.15, @"正在解包系统分区 (main.dol / FST)…");
+              if (!DiscIO::ExportSystemData(*volume, partition, stagePath.fileSystemRepresentation))
+              {
+                workerErr = @"解包 Wii 系统分区失败。";
+              }
+              else
+              {
+                size_t total = 0;
+                const auto countFiles = [&](auto& selfRef, const DiscIO::FileInfo& node) -> void {
+                  for (const auto& child : node)
+                  {
+                    ++total;
+                    if (child.IsDirectory())
+                      selfRef(selfRef, child);
+                  }
+                };
+                countFiles(countFiles, filesystem->GetRoot());
+                if (total == 0)
+                  total = 1;
+
+                size_t current = 0;
+                const std::string filesDest =
+                    (fs::path(stagePath.fileSystemRepresentation) / "files").string();
+                DiscIO::ExportDirectory(
+                    *volume, partition, filesystem->GetRoot(), true, "", filesDest,
+                    [&](const std::string&) -> bool {
+                      ++current;
+                      if ((current % 8) == 0 || current == total)
+                      {
+                        @autoreleasepool
+                        {
+                          const double frac =
+                              0.18 +
+                              0.78 * (static_cast<double>(current) / static_cast<double>(total));
+                          updateUI(frac, [NSString stringWithFormat:@"正在解包资源 (%zu / %zu)…",
+                                                                    current, total]);
+                        }
+                      }
+                      return false;
+                    });
+                workerOK = IsValidSOMJ01Directory(stagePath.fileSystemRepresentation);
+                if (!workerOK)
+                  workerErr = @"解包后校验失败：缺少完整的 SOMJ01 数据。";
+              }
+            }
+          }
+        }
+
+        if (workerOK)
+        {
+          updateUI(0.98, @"正在部署到 Application Support…");
+          BOOL hadOld = [fm fileExistsAtPath:destPath];
           if (hadOld)
-            [fm moveItemAtPath:rollbackPath toPath:destPath error:nil];
-          importOK = NO;
-          errorMsg = [NSString stringWithFormat:@"部署目录失败：%@", moveErr.localizedDescription];
+            [fm moveItemAtPath:destPath toPath:rollbackPath error:nil];
+          NSError* moveErr = nil;
+          if (![fm moveItemAtPath:stagePath toPath:destPath error:&moveErr])
+          {
+            if (hadOld)
+              [fm moveItemAtPath:rollbackPath toPath:destPath error:nil];
+            workerOK = NO;
+            workerErr = [NSString stringWithFormat:@"部署目录失败：%@", moveErr.localizedDescription];
+          }
+          else if (hadOld)
+          {
+            [fm removeItemAtPath:rollbackPath error:nil];
+          }
         }
-        else if (hadOld)
-        {
-          [fm removeItemAtPath:rollbackPath error:nil];
-        }
-      }
-      if (!importOK)
-        [fm removeItemAtPath:stagePath error:nil];
+        if (!workerOK)
+          [fm removeItemAtPath:stagePath error:nil];
 
-      done->store(true);
-      dispatch_async(dispatch_get_main_queue(), ^{
-        [app postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
-                                          location:NSZeroPoint
-                                     modifierFlags:0
-                                         timestamp:0
-                                      windowNumber:0
-                                           context:nil
-                                           subtype:0
-                                             data1:0
-                                             data2:0]
-               atStart:YES];
-      });
+        // Commit results and mark done on the serial main queue so every prior updateUI block
+        // finishes before progressWindow is closed and torn down.
+        dispatch_async(dispatch_get_main_queue(), ^{
+          importOK = workerOK;
+          errorMsg = workerErr;
+          done->store(true, std::memory_order_release);
+          [app postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                            location:NSZeroPoint
+                                       modifierFlags:0
+                                           timestamp:0
+                                        windowNumber:0
+                                             context:nil
+                                             subtype:0
+                                               data1:0
+                                               data2:0]
+                 atStart:YES];
+        });
+      }
     });
 
-    while (!done->load())
+    while (!done->load(std::memory_order_acquire))
     {
-      NSEvent* ev = [app nextEventMatchingMask:NSEventMaskAny
-                                     untilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]
-                                        inMode:NSDefaultRunLoopMode
-                                       dequeue:YES];
-      if (ev)
-        [app sendEvent:ev];
+      @autoreleasepool
+      {
+        NSEvent* ev = [app nextEventMatchingMask:NSEventMaskAny
+                                       untilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]
+                                          inMode:NSDefaultRunLoopMode
+                                         dequeue:YES];
+        if (ev)
+          [app sendEvent:ev];
+      }
     }
 
     [progressWindow orderOut:nil];

@@ -1,4 +1,5 @@
 #include "RHFMacControllerHost.h"
+#include "RHFMacKeyConfigWindow.h"
 #include "macos_host_bridge.h"
 #include "moderngekko/module_abi.h"
 #include "moderngekko/runtime.hpp"
@@ -143,7 +144,9 @@ int main(int argc, char** argv)
     }
   }
 
-  rhf::macos::EnsureDefaultConfig(config.user_directory.string());
+  const std::string user_dir = config.user_directory.string();
+  const bool is_headless = config.headless;
+  rhf::macos::EnsureDefaultConfig(user_dir);
   const bool allow_background_input = config.input.background_input;
 
   // Attach the statically linked SOMJ01 recompiled module descriptor directly (zero dlopen).
@@ -161,6 +164,9 @@ int main(int argc, char** argv)
     ReportFatal(in_app_bundle, "初始化失败", created.error->message);
     return 1;
   }
+
+  if (!is_headless)
+    rhf::macos::InstallKeyBindingMenu(user_dir, created.runtime.get());
 
   std::cout << "audio backend: " << created.runtime->GetConfig().audio.backend << '\n';
   std::cout.flush();
@@ -185,6 +191,8 @@ int main(int argc, char** argv)
   });
 
   const moderngekko::RuntimeRunResult result = created.runtime->Run();
+  if (!is_headless)
+    rhf::macos::ShutdownKeyBindingMenu();
   controller_host.Stop();
   signal_watcher.request_stop();
   if (result.error)
